@@ -5,7 +5,7 @@
 #include "audio_loop_suppression.h"
 #include "audio_engine_attack.h"
 #include "audio_notification_isolation.h"
-#include <windows.h>
+#include "win32_compat.h"
 #include <stdexcept>
 #include <rex/cvar.h>
 #include <atomic>

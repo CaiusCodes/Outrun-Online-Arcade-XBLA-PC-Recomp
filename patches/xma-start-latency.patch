@@ -1,0 +1,114 @@
+diff --git a/src/audio/xma_context.cpp b/src/audio/xma_context.cpp
+index d36dc6f..19ba6b3 100644
+--- a/src/audio/xma_context.cpp
++++ b/src/audio/xma_context.cpp
+@@ -10,11 +10,14 @@
+ */
+ 
+ #include <algorithm>
++#include <atomic>
++#include <chrono>
+ #include <cstring>
+ 
+ #include <rex/audio/xma/context.h>
+ #include <rex/audio/xma/decoder.h>
+ #include <rex/audio/xma/helpers.h>
++#include <rex/cvar.h>
+ #include <rex/dbg.h>
+ #include <rex/logging.h>
+ #include <rex/memory/ring_buffer.h>
+@@ -36,10 +39,33 @@ extern "C" {
+ // Credits for most of this code goes to:
+ // https://github.com/koolkdev/libertyv/blob/master/libav_wrapper/xma2dec.c
+ 
++REXCVAR_DEFINE_UINT32(xma_start_latency_us, 6000, "Audio",
++                      "Microseconds a freshly cleared XMA context waits before its first decode, "
++                      "as on the Xbox 360 (0 = decode at once)");
++
+ namespace rex::audio {
+ 
+ using stream::BitStream;
+ 
++// [OutRun] XMA start latency. Hold-until times per context id, in
++// steady_clock microseconds (0 = not holding), plus the latest of them so the
++// decoder thread can tell cheaply whether any context is still holding.
++namespace {
++constexpr uint32_t kXmaHoldSlots = 320;  // XmaDecoder::kContextCount
++std::atomic<int64_t> xma_hold_until_us[kXmaHoldSlots];
++std::atomic<int64_t> xma_latest_hold_until_us{0};
++
++int64_t XmaNowUs() {
++  return std::chrono::duration_cast<std::chrono::microseconds>(
++             std::chrono::steady_clock::now().time_since_epoch())
++      .count();
++}
++}  // namespace
++
++bool XmaAnyContextHolding() {
++  return XmaNowUs() < xma_latest_hold_until_us.load(std::memory_order_acquire);
++}
++
+ const uint32_t XmaContext::kBitsPerPacketHeader;
+ const uint32_t XmaContext::kOutputMaxSizeBytes;
+ 
+@@ -97,6 +123,14 @@ bool XmaContext::Work() {
+     return false;
+   }
+ 
++  // [OutRun] Still inside the start latency: stay enabled, decode later.
++  if (id_ < kXmaHoldSlots) {
++    const int64_t hold_until = xma_hold_until_us[id_].load(std::memory_order_acquire);
++    if (hold_until && XmaNowUs() < hold_until) {
++      return false;
++    }
++  }
++
+   std::lock_guard<std::mutex> lock(lock_);
+   set_is_enabled(false);
+ 
+@@ -187,6 +221,19 @@ void XmaContext::ClearLocked(XMA_CONTEXT_DATA* data) {
+   data->output_buffer_write_offset = 0;
+ 
+   ResetDecoderState();
++
++  // [OutRun] A cleared context is a new stream: its first audio arrives a few
++  // milliseconds late, as from the Xbox 360's hardware decoder.
++  const uint32_t latency_us = REXCVAR_GET(xma_start_latency_us);
++  if (id_ < kXmaHoldSlots) {
++    const int64_t hold_until = latency_us ? XmaNowUs() + int64_t(latency_us) : 0;
++    xma_hold_until_us[id_].store(hold_until, std::memory_order_release);
++    int64_t latest = xma_latest_hold_until_us.load(std::memory_order_relaxed);
++    while (latest < hold_until &&
++           !xma_latest_hold_until_us.compare_exchange_weak(latest, hold_until,
++                                                           std::memory_order_acq_rel)) {
++    }
++  }
+ }
+ 
+ void XmaContext::ResetDecoderState() {
+diff --git a/src/audio/xma_decoder.cpp b/src/audio/xma_decoder.cpp
+index a0a178d..ceb0db9 100644
+--- a/src/audio/xma_decoder.cpp
++++ b/src/audio/xma_decoder.cpp
+@@ -54,6 +54,9 @@ REXCVAR_DEFINE_BOOL(ffmpeg_verbose, false, "Audio", "Verbose FFmpeg output (debu
+ 
+ namespace rex::audio {
+ 
++// [OutRun] xma_context.cpp: true while a cleared context waits out its start latency.
++bool XmaAnyContextHolding();
++
+ XmaDecoder::XmaDecoder(runtime::FunctionDispatcher* function_dispatcher)
+     : memory_(function_dispatcher->memory()), function_dispatcher_(function_dispatcher) {}
+ 
+@@ -159,6 +162,11 @@ void XmaDecoder::WorkerThreadMain() {
+     if (did_work) {
+       continue;
+     }
++    // [OutRun] A context in its start latency needs another look shortly.
++    if (XmaAnyContextHolding()) {
++      rex::thread::Wait(work_event_.get(), false, std::chrono::milliseconds(1));
++      continue;
++    }
+     // No work done this iteration, block until signaled.
+     rex::thread::Wait(work_event_.get(), false);
+   }

@@ -6,7 +6,7 @@
 #include <optional>
 #include <cmath>
 #include <algorithm>
-#include <windows.h>
+#include "win32_compat.h"
 namespace outrun::pointer {
 namespace {
 std::unordered_map<uint32_t,uint32_t> scripts;

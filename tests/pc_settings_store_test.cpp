@@ -79,6 +79,24 @@ int main() {
       bool rejected=false;try{LoadSettings(path);}catch(...){rejected=true;}
       Check(rejected,"Unknown graphics API accepted");
     }
+    {
+      // Graphics API: written only once picked, so "auto" stays in force.
+      SaveSettings(path,{0,0,0,3,2,0,0,0},false);
+      Check(SavedGraphicsApi(path)==SavedApi::None,"API written although not picked");
+      Check(*LoadSettings(path)==SettingsValues{0,0,0,3,2,0,0,0},"File without gpu does not load");
+      SettingsSession autoApi(SettingsValues{0,0,0,3,2,0,0,0},false);
+      autoApi.Stage(0,1);Check(autoApi.Accept(path,error) && SavedGraphicsApi(path)==SavedApi::None && !autoApi.ApiChosen(),
+                               "Other rows' Accept wrote the API");
+      autoApi.Stage(7,1);autoApi.Stage(7,0);Check(autoApi.Accept(path,error) && SavedGraphicsApi(path)==SavedApi::None,
+                                                  "API changed and back counted as picked");
+      autoApi.Stage(7,1);Check(autoApi.Accept(path,error) && SavedGraphicsApi(path)==SavedApi::Chosen && autoApi.ApiChosen(),
+                               "Picked API not written");
+      autoApi.Stage(7,0);Check(autoApi.Accept(path,error) && SavedGraphicsApi(path)==SavedApi::Chosen && (*LoadSettings(path))[7]==0,
+                               "Picked Direct3D 12 not kept");
+      { std::ofstream out(path); out << "# OutRun PC display settings.\nfullscreen = false\nresolution_scale = 1\nshow_fps = false\ngpu = \"d3d12\"\n"; }
+      Check(SavedGraphicsApi(path)==SavedApi::Legacy,"0.9.0 file not recognised");
+      Check(SavedGraphicsApi(directory/"missing.toml")==SavedApi::None,"Missing file has an API");
+    }
     SaveSettings(path, {0,0,0,3});
     Check(*LoadSettings(path)==SettingsValues{0,0,0,3}, "Output size changed render scale");
     SaveSettings(path, {1,2,1});
@@ -105,7 +123,7 @@ int main() {
     }
     std::filesystem::remove(path);
     std::filesystem::remove(directory);
-    std::cout << "PASS: staged/committed separation, Cancel, atomic Accept/reload, locked-file preservation, legacy VSync migration, renderer/API, malformed input\n";
+    std::cout << "PASS: staged/committed separation, Cancel, atomic Accept/reload, locked-file preservation, legacy VSync migration, renderer/API, API written only once picked, malformed input\n";
     return 0;
   } catch (const std::exception& e) { std::cerr << e.what() << " (evidence: " << directory << ")\n"; return 1; }
 }

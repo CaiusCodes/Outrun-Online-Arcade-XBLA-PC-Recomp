@@ -1,0 +1,584 @@
+diff --git a/include/rex/ui/surface.h b/include/rex/ui/surface.h
+index 34e1d656..567b649e 100644
+--- a/include/rex/ui/surface.h
++++ b/include/rex/ui/surface.h
+@@ -29,7 +29,8 @@ class Surface {
+     // window.
+     // Android.
+     kTypeIndex_AndroidNativeWindow,
+-    // GNU/Linux.
++    // GNU/Linux. Wayland first: xcb is only reachable through XWayland there.
++    kTypeIndex_WaylandSurface,
+     kTypeIndex_XcbWindow,
+     // Windows.
+     kTypeIndex_Win32Hwnd,
+@@ -37,6 +38,7 @@ class Surface {
+   using TypeFlags = uint32_t;
+   enum : TypeFlags {
+     kTypeFlag_AndroidNativeWindow = TypeFlags(1) << kTypeIndex_AndroidNativeWindow,
++    kTypeFlag_WaylandSurface = TypeFlags(1) << kTypeIndex_WaylandSurface,
+     kTypeFlag_XcbWindow = TypeFlags(1) << kTypeIndex_XcbWindow,
+     kTypeFlag_Win32Hwnd = TypeFlags(1) << kTypeIndex_Win32Hwnd,
+   };
+diff --git a/include/rex/ui/surface_gnulinux.h b/include/rex/ui/surface_gnulinux.h
+index 668993c1..4379d606 100644
+--- a/include/rex/ui/surface_gnulinux.h
++++ b/include/rex/ui/surface_gnulinux.h
+@@ -14,6 +14,10 @@
+ 
+ #include <xcb/xcb.h>
+ 
++struct SDL_Window;
++struct wl_display;
++struct wl_surface;
++
+ namespace rex {
+ namespace ui {
+ 
+@@ -33,5 +37,22 @@ class XcbWindowSurface final : public Surface {
+   xcb_window_t window_;
+ };
+ 
++class WaylandSurface final : public Surface {
++ public:
++  explicit WaylandSurface(::wl_display* display, ::wl_surface* surface, SDL_Window* sdl_window)
++      : display_(display), surface_(surface), sdl_window_(sdl_window) {}
++  TypeIndex GetType() const override { return kTypeIndex_WaylandSurface; }
++  ::wl_display* display() const { return display_; }
++  ::wl_surface* surface() const { return surface_; }
++
++ protected:
++  bool GetSizeImpl(uint32_t& width_out, uint32_t& height_out) const override;
++
++ private:
++  ::wl_display* display_;
++  ::wl_surface* surface_;
++  SDL_Window* sdl_window_;
++};
++
+ }  // namespace ui
+ }  // namespace rex
+diff --git a/include/rex/ui/vulkan/api.h b/include/rex/ui/vulkan/api.h
+index 278e9550..4d0dd495 100644
+--- a/include/rex/ui/vulkan/api.h
++++ b/include/rex/ui/vulkan/api.h
+@@ -36,6 +36,12 @@
+ #ifndef VK_USE_PLATFORM_XCB_KHR
+ #define VK_USE_PLATFORM_XCB_KHR
+ #endif
++// From the platform, never the build system: it gates members of
++// VulkanInstance::Functions, so every includer has to agree, plugins included.
++#ifndef VK_USE_PLATFORM_WAYLAND_KHR
++#define VK_USE_PLATFORM_WAYLAND_KHR
++#endif
++#include <wayland-client.h>
+ #endif
+ 
+ #if REX_PLATFORM_WIN32
+diff --git a/include/rex/ui/vulkan/functions/instance_khr_wayland_surface.inc b/include/rex/ui/vulkan/functions/instance_khr_wayland_surface.inc
+new file mode 100644
+index 00000000..c1715f5a
+--- /dev/null
++++ b/include/rex/ui/vulkan/functions/instance_khr_wayland_surface.inc
+@@ -0,0 +1,2 @@
++// VK_KHR_wayland_surface functions used in ReXGlue.
++XE_UI_VULKAN_FUNCTION(vkCreateWaylandSurfaceKHR)
+diff --git a/include/rex/ui/vulkan/instance.h b/include/rex/ui/vulkan/instance.h
+index e6726294..51db210a 100644
+--- a/include/rex/ui/vulkan/instance.h
++++ b/include/rex/ui/vulkan/instance.h
+@@ -58,6 +58,10 @@ class VulkanInstance {
+     // VK_KHR_xcb_surface (#6)
+ #ifdef VK_USE_PLATFORM_XCB_KHR
+ #include <rex/ui/vulkan/functions/instance_khr_xcb_surface.inc>
++#endif
++    // VK_KHR_wayland_surface (#7)
++#ifdef VK_USE_PLATFORM_WAYLAND_KHR
++#include <rex/ui/vulkan/functions/instance_khr_wayland_surface.inc>
+ #endif
+     // VK_KHR_android_surface (#9)
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+@@ -86,6 +90,9 @@ class VulkanInstance {
+ #ifdef VK_USE_PLATFORM_XCB_KHR
+     bool ext_KHR_xcb_surface = false;  // #6
+ #endif
++#ifdef VK_USE_PLATFORM_WAYLAND_KHR
++    bool ext_KHR_wayland_surface = false;  // #7
++#endif
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+     bool ext_KHR_android_surface = false;  // #9
+ #endif
+diff --git a/src/core/memory_posix.cpp b/src/core/memory_posix.cpp
+index fce701ee..6b1956a8 100644
+--- a/src/core/memory_posix.cpp
++++ b/src/core/memory_posix.cpp
+@@ -377,6 +377,11 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+     shm_unlink(full_path.c_str());
+     return kFileMappingHandleInvalid;
+   }
++  // Views are mapped from the descriptor, never by name: drop the name now, so
++  // the memory goes back to the system however the process ends (a killed or
++  // crashed run left its guest memory in /dev/shm until a reboot; on the Steam
++  // Deck 32 such runs held 3 GB of RAM there).
++  shm_unlink(full_path.c_str());
+   return static_cast<FileMappingHandle>(ret);
+ #endif
+ }
+diff --git a/src/ui/CMakeLists.txt b/src/ui/CMakeLists.txt
+index 2ab06314..a644dd52 100644
+--- a/src/ui/CMakeLists.txt
++++ b/src/ui/CMakeLists.txt
+@@ -141,12 +141,17 @@ endif()
+ if(NOT WIN32)
+     find_package(PkgConfig REQUIRED)
+     pkg_check_modules(X11_XCB REQUIRED x11-xcb)
++    # Required, not optional: vulkan/api.h pulls in <wayland-client.h> on every
++    # Linux build.
++    pkg_check_modules(WAYLAND REQUIRED wayland-client)
+ 
+-    target_include_directories(rexui PRIVATE
++    target_include_directories(rexui PUBLIC
+         ${X11_XCB_INCLUDE_DIRS}
++        ${WAYLAND_INCLUDE_DIRS}
+     )
+     target_link_libraries(rexui PUBLIC
+         ${X11_XCB_LIBRARIES}
++        ${WAYLAND_LIBRARIES}
+     )
+ endif()
+ 
+diff --git a/src/ui/surface_gnulinux.cpp b/src/ui/surface_gnulinux.cpp
+index a6ea800d..c6f57300 100644
+--- a/src/ui/surface_gnulinux.cpp
++++ b/src/ui/surface_gnulinux.cpp
+@@ -11,6 +11,8 @@
+ 
+ #include <cstdlib>
+ 
++#include <SDL3/SDL.h>
++
+ #include <rex/ui/surface_gnulinux.h>
+ 
+ namespace rex {
+@@ -28,5 +30,15 @@ bool XcbWindowSurface::GetSizeImpl(uint32_t& width_out, uint32_t& height_out) co
+   return true;
+ }
+ 
++bool WaylandSurface::GetSizeImpl(uint32_t& width_out, uint32_t& height_out) const {
++  int w = 0, h = 0;
++  if (!SDL_GetWindowSizeInPixels(sdl_window_, &w, &h) || w <= 0 || h <= 0) {
++    return false;
++  }
++  width_out = uint32_t(w);
++  height_out = uint32_t(h);
++  return true;
++}
++
+ }  // namespace ui
+ }  // namespace rex
+diff --git a/src/ui/vulkan/vulkan_device.cpp b/src/ui/vulkan/vulkan_device.cpp
+index fc31478e..0f3148e6 100644
+--- a/src/ui/vulkan/vulkan_device.cpp
++++ b/src/ui/vulkan/vulkan_device.cpp
+@@ -43,6 +43,10 @@ namespace rex {
+ namespace ui {
+ namespace vulkan {
+ 
++// Display timing (vulkan_presenter.cpp, host_display_timing_log): set when the
++// device was created with VK_KHR_present_id and VK_KHR_present_wait.
++PFN_vkWaitForPresentKHR g_outrun_wait_for_present = nullptr;
++
+ template <typename Structure, VkStructureType StructureType>
+ struct VulkanFeatures {
+   Structure supported = {StructureType};
+@@ -196,9 +200,16 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+     XE_UI_VULKAN_STRUCT_PROMOTED_EXTENSION(KHR_dynamic_rendering, 1, 3)
+   }
+ 
++  bool ext_KHR_present_id = false;
++  bool ext_KHR_present_wait = false;
+   if (with_swapchain) {
+     // #2.
+     XE_UI_VULKAN_STRUCT_EXTENSION(KHR_swapchain)
++    if (get_physical_device_properties2_supported) {
++      // For the display timing log only.
++      XE_UI_VULKAN_LOCAL_EXTENSION(KHR_present_id)
++      XE_UI_VULKAN_LOCAL_EXTENSION(KHR_present_wait)
++    }
+   }
+ 
+   bool ext_1_2_KHR_sampler_mirror_clamp_to_edge = false;
+@@ -334,7 +345,17 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+                  VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT>
+       features_EXT_robustness2;
+ 
++  VulkanFeatures<VkPhysicalDevicePresentIdFeaturesKHR,
++                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR>
++      features_KHR_present_id;
++  VulkanFeatures<VkPhysicalDevicePresentWaitFeaturesKHR,
++                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR>
++      features_KHR_present_wait;
+   if (get_physical_device_properties2_supported) {
++    if (ext_KHR_present_id && ext_KHR_present_wait) {
++      features_KHR_present_id.Link(supported_features_2, device_create_info);
++      features_KHR_present_wait.Link(supported_features_2, device_create_info);
++    }
+     if (properties.apiVersion >= VK_MAKE_API_VERSION(0, 1, 2, 0)) {
+       features_1_2.Link(supported_features_2, device_create_info);
+     }
+@@ -736,6 +757,15 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+ #undef XE_UI_VULKAN_ENUM_PROPERTY_2
+ #undef XE_UI_VULKAN_FEATURE_2
+ 
++  const bool present_wait = ext_KHR_present_id && ext_KHR_present_wait &&
++                            features_KHR_present_id.supported.presentId &&
++                            features_KHR_present_wait.supported.presentWait;
++  if (present_wait) {
++    features_KHR_present_id.enabled.presentId = VK_TRUE;
++    features_KHR_present_wait.enabled.presentWait = VK_TRUE;
++    REXLOG_INFO("* presentId, presentWait (display timing log)");
++  }
++
+   // Create the device.
+ 
+   const VkResult device_create_result =
+@@ -748,6 +778,10 @@ std::unique_ptr<VulkanDevice> VulkanDevice::CreateIfSupported(
+     return nullptr;
+   }
+ 
++  g_outrun_wait_for_present =
++      present_wait ? PFN_vkWaitForPresentKHR(ifn.vkGetDeviceProcAddr(device->device_, "vkWaitForPresentKHR"))
++                   : nullptr;
++
+   // Load device functions.
+ 
+   bool functions_loaded = true;
+diff --git a/src/ui/vulkan/vulkan_instance.cpp b/src/ui/vulkan/vulkan_instance.cpp
+index 0d2ded39..d87e13f1 100644
+--- a/src/ui/vulkan/vulkan_instance.cpp
++++ b/src/ui/vulkan/vulkan_instance.cpp
+@@ -107,6 +107,11 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+     requested_extensions.emplace("VK_KHR_xcb_surface",
+                                  &vulkan_instance->extensions_.ext_KHR_xcb_surface);
+ #endif
++#ifdef VK_USE_PLATFORM_WAYLAND_KHR
++    // #7.
++    requested_extensions.emplace("VK_KHR_wayland_surface",
++                                 &vulkan_instance->extensions_.ext_KHR_wayland_surface);
++#endif
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+     // #9.
+     requested_extensions.emplace("VK_KHR_android_surface",
+@@ -370,6 +375,11 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+ #include <rex/ui/vulkan/functions/instance_khr_xcb_surface.inc>
+   }
+ #endif
++#ifdef VK_USE_PLATFORM_WAYLAND_KHR
++  if (vulkan_instance->extensions_.ext_KHR_wayland_surface) {
++#include <rex/ui/vulkan/functions/instance_khr_wayland_surface.inc>
++  }
++#endif
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+   if (vulkan_instance->extensions_.ext_KHR_android_surface) {
+ #include <rex/ui/vulkan/functions/instance_khr_android_surface.inc>
+diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
+index b72464e6..d295c95a 100644
+--- a/src/ui/vulkan/vulkan_presenter.cpp
++++ b/src/ui/vulkan/vulkan_presenter.cpp
+@@ -12,6 +12,11 @@
+ 
+ #include <algorithm>
+ #include <atomic>
++#include <chrono>
++#include <condition_variable>
++#include <deque>
++#include <mutex>
++#include <thread>
+ #include <cstddef>
+ #include <cstdint>
+ #include <cmath>
+@@ -56,9 +61,168 @@ REXCVAR_DEFINE_BOOL(vulkan_allow_present_mode_mailbox, true, "UI/Vulkan",
+ REXCVAR_DEFINE_BOOL(vulkan_allow_present_mode_fifo_relaxed, true, "UI/Vulkan",
+                     "Allow FIFO relaxed present mode");
+ 
++REXCVAR_DEFINE_BOOL(host_display_timing_log, false, "UI/Vulkan",
++                    "Diagnostics: log when presented frames reach the screen (VK_KHR_present_wait): every 10 s a "
++                    "summary, and every gap over 40 ms between frames shown");
++
+ namespace rex {
+ namespace ui {
+ namespace vulkan {
++extern PFN_vkWaitForPresentKHR g_outrun_wait_for_present;
++}  // namespace vulkan
++namespace {
++// Display timing (Deck freeze diagnostics, docs/DECK-FREEZE.md). Each present
++// gets an id; a thread waits for each id in turn (vkWaitForPresentKHR returns
++// once that present or a later one is on the screen) and notes the time. A
++// stretch with presents going in but nothing new shown is a display-side
++// freeze (compositor / Xwayland), not the game's.
++class DisplayTiming {
++ public:
++  static DisplayTiming& Get() {
++    static DisplayTiming t;
++    return t;
++  }
++  static double NowMs() {
++    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch())
++        .count();
++  }
++  // Called on the presenting thread just before vkQueuePresentKHR; returns the id to chain (0 = none).
++  uint64_t Submit(VkDevice device, VkSwapchainKHR swapchain) {
++    if (!vulkan::g_outrun_wait_for_present || !REXCVAR_GET(host_display_timing_log)) return 0;
++    const double now = NowMs();
++    std::lock_guard<std::mutex> lock(mutex_);
++    if (!thread_.joinable()) thread_ = std::thread([this] { Run(); });
++    device_ = device;
++    const uint64_t id = ++next_id_;
++    if (last_submit_ > 0) {
++      const double gap = now - last_submit_;
++      submit_gap_max_ = std::max(submit_gap_max_, gap);
++      if (gap > 40.0) ++submit_gaps_40_;
++    }
++    last_submit_ = now;
++    ++submits_;
++    queue_.push_back({swapchain, id, now, generation_});
++    wake_.notify_all();
++    return id;
++  }
++  // Before a swapchain is destroyed: stop waiting on it.
++  void Drain() {
++    std::unique_lock<std::mutex> lock(mutex_);
++    ++generation_;
++    queue_.clear();
++    idle_.wait(lock, [&] { return !busy_; });
++  }
++
++ private:
++  struct Item {
++    VkSwapchainKHR swapchain;
++    uint64_t id;
++    double submit_ms;
++    uint64_t generation;
++  };
++  void Run() {
++    for (;;) {
++      Item item;
++      VkDevice device;
++      {
++        std::unique_lock<std::mutex> lock(mutex_);
++        wake_.wait(lock, [&] { return !queue_.empty(); });
++        item = queue_.front();
++        queue_.pop_front();
++        busy_ = true;
++        device = device_;
++      }
++      VkResult r = VK_TIMEOUT;
++      const double start = NowMs();
++      for (;;) {
++        r = vulkan::g_outrun_wait_for_present(device, item.swapchain, item.id, 20000000ull);
++        if (r != VK_TIMEOUT) break;
++        std::lock_guard<std::mutex> lock(mutex_);
++        if (item.generation != generation_ || NowMs() - start > 3000.0) break;
++      }
++      const double shown = NowMs();
++      std::lock_guard<std::mutex> lock(mutex_);
++      busy_ = false;
++      idle_.notify_all();
++      if (item.generation != generation_) continue;
++      if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
++        ++wait_failures_;
++        continue;
++      }
++      Record(item, shown);
++    }
++  }
++  void Record(const Item& item, double shown) {  // mutex_ held
++    const double latency = shown - item.submit_ms;
++    latency_sum_ += latency;
++    latency_max_ = std::max(latency_max_, latency);
++    ++shown_;
++    if (last_shown_ > 0 && shown - last_shown_ > 0.5) {  // a new picture (ids shown together count once)
++      const double gap = shown - last_shown_;
++      intervals_.push_back(gap);
++      if (gap > 40.0) {
++        REXLOG_INFO(
++            "[display_timing] gap {:.1f} ms before present {} was shown ({} presents went in meanwhile; this one "
++            "waited {:.1f} ms; longest gap between presents going in so far {:.1f} ms)",
++            gap, item.id, item.id - last_shown_id_, latency, submit_gap_max_);
++      }
++    }
++    if (last_shown_ <= 0 || shown - last_shown_ > 0.5) {
++      last_shown_ = shown;
++      last_shown_id_ = item.id;
++    }
++    if (window_start_ <= 0) window_start_ = shown;
++    if (shown - window_start_ >= 10000.0) {
++      std::vector<double> v = intervals_;
++      std::sort(v.begin(), v.end());
++      double sum = 0, sq = 0;
++      for (double x : v) { sum += x; sq += x * x; }
++      const double mean = v.empty() ? 0 : sum / v.size();
++      const double sd = v.empty() ? 0 : std::sqrt(std::max(0.0, sq / v.size() - mean * mean));
++      int hist[8] = {};
++      int over25 = 0, over50 = 0, over100 = 0;
++      for (double x : v) {
++        const double edges[] = {8.0, 12.0, 15.7, 17.7, 25.0, 34.0, 50.0};
++        int b = 0;
++        while (b < 7 && x >= edges[b]) ++b;
++        ++hist[b];
++        over25 += x > 25.0;
++        over50 += x > 50.0;
++        over100 += x > 100.0;
++      }
++      const double secs = (shown - window_start_) / 1000.0;
++      REXLOG_INFO(
++          "[display_timing] {:.1f} s: {} presents in, {} new pictures shown ({:.1f}/s), {} presents dropped or "
++          "merged | shown interval mean {:.2f} sd {:.2f} p50 {:.2f} p99 {:.2f} max {:.1f} ms | hist <8 8-12 12-15.7 "
++          "15.7-17.7 17.7-25 25-34 34-50 >50: {} {} {} {} {} {} {} {} | gaps >25 {} >50 {} >100 {} | present to "
++          "shown mean {:.1f} max {:.1f} ms | presents in: longest gap {:.1f} ms, {} over 40 ms | {} wait failures",
++          secs, submits_, v.size(), v.size() / secs, shown_ > v.size() ? shown_ - v.size() : 0, mean, sd,
++          v.empty() ? 0 : v[v.size() / 2], v.empty() ? 0 : v[std::min(v.size() - 1, size_t(v.size() * 0.99))],
++          v.empty() ? 0 : v.back(), hist[0], hist[1], hist[2], hist[3], hist[4], hist[5], hist[6], hist[7], over25,
++          over50, over100, shown_ ? latency_sum_ / shown_ : 0, latency_max_, submit_gap_max_, submit_gaps_40_,
++          wait_failures_);
++      intervals_.clear();
++      window_start_ = shown;
++      submits_ = shown_ = 0;
++      latency_sum_ = latency_max_ = submit_gap_max_ = 0;
++      submit_gaps_40_ = wait_failures_ = 0;
++    }
++  }
++  std::mutex mutex_;
++  std::condition_variable wake_, idle_;
++  std::deque<Item> queue_;
++  std::thread thread_;
++  VkDevice device_ = VK_NULL_HANDLE;
++  uint64_t next_id_ = 0, generation_ = 0;
++  bool busy_ = false;
++  double last_submit_ = 0, last_shown_ = 0, window_start_ = 0;
++  uint64_t last_shown_id_ = 0;
++  std::vector<double> intervals_;
++  uint64_t submits_ = 0, shown_ = 0, submit_gaps_40_ = 0, wait_failures_ = 0;
++  double latency_sum_ = 0, latency_max_ = 0, submit_gap_max_ = 0;
++};
++}  // namespace
++namespace vulkan {
+ 
+ #if defined(REX_HAS_FIDELITYFX_RUNTIME) && REX_HAS_FIDELITYFX_RUNTIME
+ namespace {
+@@ -427,6 +591,9 @@ Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
+   }
+ #endif
+ #if REX_PLATFORM_GNU_LINUX
++  if (instance_extensions.ext_KHR_wayland_surface) {
++    type_flags |= Surface::kTypeFlag_WaylandSurface;
++  }
+   if (instance_extensions.ext_KHR_xcb_surface) {
+     type_flags |= Surface::kTypeFlag_XcbWindow;
+   }
+@@ -811,6 +978,17 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_su
+         vulkan_surface_create_result = ifn.vkCreateXcbSurfaceKHR(
+             instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
+       } break;
++      case Surface::kTypeIndex_WaylandSurface: {
++        auto& wayland_surface = static_cast<const WaylandSurface&>(new_surface);
++        VkWaylandSurfaceCreateInfoKHR surface_create_info;
++        surface_create_info.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR;
++        surface_create_info.pNext = nullptr;
++        surface_create_info.flags = 0;
++        surface_create_info.display = wayland_surface.display();
++        surface_create_info.surface = wayland_surface.surface();
++        vulkan_surface_create_result = ifn.vkCreateWaylandSurfaceKHR(
++            instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
++      } break;
+ #endif
+ #if REX_PLATFORM_WIN32
+       case Surface::kTypeIndex_Win32Hwnd: {
+@@ -1397,6 +1575,7 @@ VkSwapchainKHR VulkanPresenter::PaintContext::CreateSwapchainForVulkanSurface(
+ }
+ 
+ VkSwapchainKHR VulkanPresenter::PaintContext::PrepareForSwapchainRetirement() {
++  DisplayTiming::Get().Drain();
+   if (swapchain != VK_NULL_HANDLE) {
+     submission_tracker.AwaitAllSubmissionsCompletion();
+   }
+@@ -2207,6 +2386,13 @@ Presenter::PaintResult VulkanPresenter::PaintAndPresentImpl(bool execute_ui_draw
+   present_info.pSwapchains = &paint_context_.swapchain;
+   present_info.pImageIndices = &swapchain_image_index;
+   present_info.pResults = nullptr;
++  VkPresentIdKHR present_id_info = {VK_STRUCTURE_TYPE_PRESENT_ID_KHR};
++  uint64_t present_id = DisplayTiming::Get().Submit(vulkan_device_->device(), paint_context_.swapchain);
++  if (present_id) {
++    present_id_info.swapchainCount = 1;
++    present_id_info.pPresentIds = &present_id;
++    present_info.pNext = &present_id_info;
++  }
+   VkResult present_result;
+   {
+     const VulkanDevice::Queue::Acquisition queue_acquisition =
+diff --git a/src/ui/window_sdl.cpp b/src/ui/window_sdl.cpp
+index ab579490..f58008f7 100644
+--- a/src/ui/window_sdl.cpp
++++ b/src/ui/window_sdl.cpp
+@@ -397,6 +397,15 @@ std::unique_ptr<Surface> WindowSDL::CreateSurfaceImpl(Surface::TypeFlags allowed
+     }
+   }
+ #else
++  if (allowed_types & Surface::kTypeFlag_WaylandSurface) {
++    auto* wl_display_ptr = static_cast<struct wl_display*>(
++        SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER, nullptr));
++    auto* wl_surface_ptr = static_cast<struct wl_surface*>(
++        SDL_GetPointerProperty(props, SDL_PROP_WINDOW_WAYLAND_SURFACE_POINTER, nullptr));
++    if (wl_display_ptr && wl_surface_ptr) {
++      return std::make_unique<WaylandSurface>(wl_display_ptr, wl_surface_ptr, sdl_window_);
++    }
++  }
+   if (allowed_types & Surface::kTypeFlag_XcbWindow) {
+     auto* display = static_cast<Display*>(
+         SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr));
+diff --git a/src/ui/windowed_app_context_sdl.cpp b/src/ui/windowed_app_context_sdl.cpp
+index 368b41a3..b0fbbe8f 100644
+--- a/src/ui/windowed_app_context_sdl.cpp
++++ b/src/ui/windowed_app_context_sdl.cpp
+@@ -36,12 +36,23 @@ bool SDLWindowedAppContext::Initialize() {
+   // The Surface types the presenters consume are Win32Hwnd and XcbWindow;
+   // force X11 so an xcb connection is retrievable (there is no Wayland
+   // surface type).
+-  SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
++  // SDL_VIDEO_DRIVER (e.g. wayland,x11) chooses another one: the presenters
++  // take a Wayland surface too.
++  if (!std::getenv("SDL_VIDEO_DRIVER")) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "x11");
+ #endif
+   if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+     REXLOG_ERROR("SDL_InitSubSystem(SDL_INIT_VIDEO) failed: {}", SDL_GetError());
+     return false;
+   }
++  {
++    const char* driver = SDL_GetCurrentVideoDriver();
++    const char* env = std::getenv("SDL_VIDEO_DRIVER");
++    REXLOG_INFO("SDL video driver: {} (SDL_VIDEO_DRIVER {}; XDG_SESSION_TYPE {}, WAYLAND_DISPLAY {}, DISPLAY {})",
++                driver ? driver : "unknown", env ? env : "unset",
++                std::getenv("XDG_SESSION_TYPE") ? std::getenv("XDG_SESSION_TYPE") : "unset",
++                std::getenv("WAYLAND_DISPLAY") ? std::getenv("WAYLAND_DISPLAY") : "unset",
++                std::getenv("DISPLAY") ? std::getenv("DISPLAY") : "unset");
++  }
+   uint32_t first = SDL_RegisterEvents(2);
+   if (first == 0) {
+     REXLOG_ERROR("SDL_RegisterEvents failed: {}", SDL_GetError());
+diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
+index f0b1f788..145adec2 100644
+--- a/thirdparty/CMakeLists.txt
++++ b/thirdparty/CMakeLists.txt
+@@ -273,8 +273,11 @@ set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
+ set(SDL_DUMMYAUDIO OFF CACHE BOOL "" FORCE)
+ set(SDL_DUMMYVIDEO OFF CACHE BOOL "" FORCE)
+ 
+-# Linux audio backends
++# Linux video and audio backends. Both video drivers are always built so the
++# one in use stays a runtime choice.
+ if(UNIX AND NOT APPLE)
++    set(SDL_X11               ON  CACHE BOOL "" FORCE)
++    set(SDL_WAYLAND           ON  CACHE BOOL "" FORCE)
+     set(SDL_ALSA              ON  CACHE BOOL "" FORCE)
+     set(SDL_ALSA_SHARED       ON  CACHE BOOL "" FORCE)
+     set(SDL_PULSEAUDIO        ON  CACHE BOOL "" FORCE)

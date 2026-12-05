@@ -2,9 +2,13 @@
 #
 #   powershell -ExecutionPolicy Bypass -File tools\Make-Release.ps1 [-BuildDir out\build\win-amd64-release]
 #       [-RuntimeDir <folder with the tested rexruntime.dll, rexgpu-xenos.dll, TracyClient.dll>] [-OutDir out\release]
+#       [-AllowUntestedRuntime]
 #
 # Takes outrun.exe, native_pipelines.bin, hud\ and DXC from the build folder,
-# the runtime DLLs from -RuntimeDir (default: the build folder), compiles the
+# the runtime DLLs from -RuntimeDir (default: out\release-runtime-0.9-v2, the
+# 0.9 cohort - rexruntime.dll with xma_start_latency_us, the 0.9.0 GPU plugin and
+# Tracy - rebuilt for the x86-64-v2 CPU baseline by tools\Build-RuntimeV2.py, issue #4),
+# refuses other runtime DLLs unless -AllowUntestedRuntime, compiles the
 # launcher from setup\ with the .NET Framework compiler, neutralises any
 # build-machine paths left in the binaries (tools\Scrub-BuildPaths.py), refuses
 # to package game files, settings, saves or user paths, and writes
@@ -12,8 +16,9 @@
 # Updates looks for) with its .sha256.
 param(
   [string]$BuildDir = 'out\build\win-amd64-release',
-  [string]$RuntimeDir = '',
-  [string]$OutDir = 'out\release'
+  [string]$RuntimeDir = 'out\release-runtime-0.9-v2',
+  [string]$OutDir = 'out\release',
+  [switch]$AllowUntestedRuntime
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -59,6 +64,19 @@ if ($LASTEXITCODE -ne 0) { throw 'a build path is left in a binary' }
 # No IP addresses in the runtime's multiplayer log lines (players post their logs).
 & python -I (Join-Path $root 'tools\Redact-NetplayLog.py') (Join-Path $res 'rexruntime.dll')
 if ($LASTEXITCODE -ne 0) { throw 'netplay log strings not found in rexruntime.dll' }
+# The tested runtime cohort, as staged (scrubbed and redacted): the 0.9 cohort
+# rebuilt at -march=x86-64-v2 (out\release-runtime-0.9-v2, unscrubbed rexruntime
+# B665A892..., rexgpu-xenos E2881069..., Tracy B7079BB0...). The x86-64-v3 0.9
+# pins were 5A5C5B01... / CF859704... / 801A0E4D....
+$runtimePins = [ordered]@{
+  'rexruntime.dll'   = 'D40A8F36D833E8222BF75636299AD533C59ADEEB89BE0302D0ED070D99EAF6AA'
+  'rexgpu-xenos.dll' = '1BBCA730190E7EAD8E66E96413D057AC895A79D80963951EC8BA3B22ECFE85C8'
+  'TracyClient.dll'  = 'B7079BB0D84ED311B8503F1AC2CBDA59FF96AE026223E5C83B0A899A09CB28EB' }
+foreach ($n in $runtimePins.Keys) {
+  $h = (Get-FileHash (Join-Path $res $n)).Hash
+  if ($h -ne $runtimePins[$n] -and -not $AllowUntestedRuntime) { throw "$n is not the tested runtime ($h)" }
+}
+if (-not (Test-Path (Join-Path $stage 'licenses\LICENSE-darkuni-outrun-arcade-recomp.txt'))) { throw 'darkuni MIT licence missing' }
 
 $hashes = [ordered]@{}
 foreach ($n in 'outrun.exe', 'rexruntime.dll', 'rexgpu-xenos.dll', 'TracyClient.dll', 'dxcompiler.dll', 'dxil.dll', 'native_pipelines.bin') {

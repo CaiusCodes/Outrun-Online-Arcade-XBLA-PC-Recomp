@@ -271,9 +271,11 @@ OptionsScript BuildOptionsScript(std::span<const uint8_t> original) {
   Spinner(picture, 1036, 0xFE50433A, {0xFE504339, 0xFE50433B, 0xFE50433C});
   // HUD: Original, Sharp, HD, Off (live: the renderer makes the HUD's textures again).
   Spinner(picture, 1037, 0xFE50433D, {0xFE50433E, 0xFE50433F, 0xFE504340, 0xFE504308});
-  // The same HUD row after the in-race Settings' three (pause menu), live too.
+  // The same HUD row after the in-race Settings' three (pause menu), live too, then Frame
+  // Smoothing (experimental: Off, Auto, 2x, 4x; live; the main menu's popups are full at nine rows).
   std::vector<uint8_t> pauseRows;
   Spinner(pauseRows, 1037, 0xFE50433D, {0xFE50433E, 0xFE50433F, 0xFE504340, 0xFE504308});
+  Spinner(pauseRows, 1038, 0xFE504341, {0xFE504308, 0xFE504342, 0xFE504305, 0xFE504331});
   // On A with Check for Updates chosen: native 64 (the setter, as the row
   // editor calls it: id, value, commit) with the port's own id, which
   // pc_menu.cpp answers by opening the update box (update_prompt.cpp); then on
@@ -328,7 +330,7 @@ OptionsScript BuildOptionsScript(std::span<const uint8_t> original) {
   {
     const auto at = relocation.Map(kPauseSettingsRows);
     if (b[at] != 0x22 || Read(b, at+3) != 3) throw std::logic_error("In-race Settings rows moved");
-    Write(b, at+3, 4);
+    Write(b, at+3, 5);
   }
   // The block's call into the shared row editor, and its way out.
   const auto blockAt = relocation.Map(kCardDispatch, true);

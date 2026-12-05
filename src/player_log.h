@@ -19,7 +19,7 @@ void OnSchedulerFrame(bool menu, uint32_t script);
 // At every guest Swap, with either renderer (native_gpu.cpp).
 void OnSwap();
 // PC menu Accept: the named values that changed (pc_menu.cpp).
-void OnSettingsAccepted(const std::array<unsigned, 14>& before, const std::array<unsigned, 14>& after);
+void OnSettingsAccepted(const std::array<unsigned, 15>& before, const std::array<unsigned, 15>& after);
 // Window closing (the runtime hard-exits right after): session summary.
 void OnWindowClose();
 // "stage 4 'Casino Town' route LRL, race 1:23.4" or the screen; for other modules' lines.

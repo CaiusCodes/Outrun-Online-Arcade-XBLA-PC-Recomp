@@ -1,10 +1,13 @@
 #pragma once
 #include <chrono>
+#include <mutex>
+#include <vector>
 #include <rex/cvar.h>
-#include <windows.h>
+#include "win32_compat.h"
 #include <rex/input/mnk/mnk_input_driver.h>
 #include "button_pulse.h"
 #include "keyboard_context.h"
+#include "steam_key_guard.h"
 #include "menu_pointer.h"
 #include "menu_pointer_geometry.h"
 #include "audio_diagnostics.h"
@@ -54,7 +57,8 @@ class OutrunKeyboardInput : public InputDriver,
       return;
     }
     if (outrun::keyboard::ContextKeys::Index(key)>=0) {
-      if(is_active())contextKeys_.Down(key,outrun::keyboard::menuActive.load(),Now());
+      if(is_active())contextKeys_.Down(key,outrun::keyboard::menuActive.load(),Now(),
+                                       outrun::steam_keys::Active(outrun::pointer::controllerConnected.load()));
       return;
     }
     keyboard_.OnKeyDown(event);
@@ -75,9 +79,21 @@ class OutrunKeyboardInput : public InputDriver,
     if(is_active() && (outrun::keyboard::menuActive.load() || outrun::pointer::titleActive.load())) {
       using Button=rex::ui::MouseEvent::Button;
       if(event.button()==Button::kLeft || event.button()==Button::kRight) {
-        if(outrun::pointer::titleActive.load()){if(event.button()==Button::kLeft)pulse_.Press(0x0010,Now());}
+        // Steam can send RT/LT as left/right clicks while the pad is read too: with a pad connected, a
+        // click waits and is dropped if a pad press came with it (steam_key_guard.h).
+        const bool guarded=outrun::steam_keys::Active(outrun::pointer::controllerConnected.load());
+        if(outrun::pointer::titleActive.load()){
+          if(event.button()==Button::kLeft){
+            if(guarded)Defer({Now(),true,{}});
+            else pulse_.Press(0x0010,Now());
+          }
+        }
         else if(attached_) {
-          if(auto point=MouseCanvas(event))outrun::pointer::Push({point->x,point->y,event.button()==Button::kRight});
+          if(auto point=MouseCanvas(event)){
+            const outrun::pointer::Click click{point->x,point->y,event.button()==Button::kRight};
+            if(guarded)Defer({Now(),false,click});
+            else outrun::pointer::Push(click);
+          }
         }
         event.set_handled(true);return;
       }
@@ -117,6 +133,7 @@ class OutrunKeyboardInput : public InputDriver,
     auto result = keyboard_.GetState(user, state);
     if (user == static_cast<uint32_t>(REXCVAR_GET(mnk_user_index))) {
       if (result == X_ERROR_SUCCESS && state && is_active()) {
+        RunDeferred(Now());
         state->gamepad.buttons = static_cast<uint16_t>(state->gamepad.buttons) | pulse_.Read(Now()) | contextKeys_.Read(Now());
         // These menus read stick directions rather than the D-pad. Mirror arrow
         // button state onto otherwise idle keyboard axes, including short taps.
@@ -146,16 +163,42 @@ class OutrunKeyboardInput : public InputDriver,
     pulse_.Clear();
     contextKeys_.Clear();
     outrun::pointer::Clear();
+    {std::lock_guard lock(deferredMutex_);deferred_.clear();}
     wheelRemainder_=0;
   }
   void OnClosing(ui::UIEvent&) override { Detach(); }
 
  private:
+  struct DeferredClick { int64_t at; bool title; outrun::pointer::Click click; };
+  void Defer(const DeferredClick& click) {
+    std::lock_guard lock(deferredMutex_);
+    if(deferred_.size()<8)deferred_.push_back(click);
+  }
+  void RunDeferred(int64_t now) {
+    std::vector<DeferredClick> ready;
+    {
+      std::lock_guard lock(deferredMutex_);
+      for(auto it=deferred_.begin();it!=deferred_.end();) {
+        if(now>=it->at+outrun::steam_keys::kAfterMs){ready.push_back(*it);it=deferred_.erase(it);}
+        else ++it;
+      }
+    }
+    for(const auto& click:ready) {
+      if(outrun::steam_keys::padPresses.Coincides(click.at)) {
+        outrun::steam_keys::NoteDropped(click.title || !click.click.back ? "left click" : "right click");
+        continue;
+      }
+      if(click.title)pulse_.Press(0x0010,now);
+      else outrun::pointer::Push(click.click);
+    }
+  }
+  std::mutex deferredMutex_;
+  std::vector<DeferredClick> deferred_;
   std::optional<outrun::pointer::Point> MouseCanvas(const rex::ui::MouseEvent& event) const {
     // SDL relative-mode coordinates may stay centred. Read the actual client
     // cursor for both click and hover, then share the DPI/letterbox transform.
     POINT point{};int x=event.x(),y=event.y();
-    const auto handle=static_cast<HWND>(attached_->GetNativeWindowHandle());
+    const auto handle=OutrunWindowHandle(attached_);
     if(handle && GetCursorPos(&point) && ScreenToClient(handle,&point)){x=point.x;y=point.y;}
     RECT client{};float w=float(attached_->GetActualPhysicalWidth()),h=float(attached_->GetActualPhysicalHeight());
     if(handle && GetClientRect(handle,&client)){w=float(client.right);h=float(client.bottom);}

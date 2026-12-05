@@ -4,7 +4,7 @@
 #include "audio_trace_budget.h"
 #include <rex/cvar.h>
 #include <rex/logging.h>
-#include <windows.h>
+#include "win32_compat.h"
 #include <atomic>
 #include <array>
 #include <mutex>

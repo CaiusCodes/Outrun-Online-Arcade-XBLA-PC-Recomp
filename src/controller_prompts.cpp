@@ -4,7 +4,7 @@
 #include <rex/hook.h>
 #include <array>
 #include <mutex>
-#include <windows.h>
+#include "win32_compat.h"
 
 namespace outrun::prompts {
 namespace {

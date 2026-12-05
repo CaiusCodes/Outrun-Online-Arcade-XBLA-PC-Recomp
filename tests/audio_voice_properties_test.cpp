@@ -7,6 +7,10 @@
 REXCVAR_DECLARE(bool,outrun_audio_property_trace);
 static PPCContext expected{};
 static unsigned calls=0;
+static unsigned starts=0;static uint32_t start_voice=0;
+namespace outrun::audio {
+void RecordVoiceProperty(uint32_t voice){++starts;start_voice=voice;}
+}
 namespace outrun::diagnostics {
 bool AudioTraceRecording(){return true;}
 uint64_t AudioTraceTime(){return 1234;}
@@ -37,5 +41,6 @@ int main(){
   ctx=expected;sub_82475578(ctx,bytes.data());
   expected.lr=0;ctx=expected;sub_82475578(ctx,nullptr);
   if(calls!=3 || ctx.r3.u64!=99 || ctx.r11.u64!=123 || bytes!=before)return 6;
+  if(starts!=3 || start_voice!=128)return 7;
   std::cout<<"PASS: gain-list endian/shape/bounds, nonfinite preservation and read-only actual hook passthrough\n";
 }

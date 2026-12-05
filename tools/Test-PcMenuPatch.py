@@ -76,7 +76,7 @@ with tempfile.TemporaryDirectory(prefix='pc-menu-test-', dir=ROOT/'out') as dire
     assert delta % 4 == 0
     # (at, inserted bytes, replaced bytes); the block is what is left of the delta.
     edits = [(PAIRS, 17*len(ORDER), 68), (HEADING_PUSHES, 5*len(ORDER), 20), (DESCRIPTION_PUSHES, 5*len(ORDER), 20), (LOAD_MENU, 2*len(ORDER)+7, 0),
-             (SECTION_LOOKUP, 1, 0), (SETTINGS_ROWS, 3*(26+15)+(26+20), 0), (PAUSE_ROWS, 26+20, 0)]
+             (SECTION_LOOKUP, 1, 0), (SETTINGS_ROWS, 3*(26+15)+(26+20), 0), (PAUSE_ROWS, 2*(26+20), 0)]
     edits.append((DISPATCH, delta-sum(n-r for _, n, r in edits), 0))
 
     def replaced(offset):
@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory(prefix='pc-menu-test-', dir=ROOT/'out') as dire
         elif position == SETTINGS_ROWS:
             assert old['operands'] == '080000000005' and new['operands'] == '080000000009'
         elif position == PAUSE_ROWS:
-            assert old['operands'] == '080000000003' and new['operands'] == '080000000004'
+            assert old['operands'] == '080000000003' and new['operands'] == '080000000005'
         else:
             assert new['operands'] == old['operands'], hex(position)
     # Six cards: [Graphics, the Settings gear] and [Check for Updates, How to
@@ -132,11 +132,11 @@ with tempfile.TemporaryDirectory(prefix='pc-menu-test-', dir=ROOT/'out') as dire
     settings_new = initializer([i for i in after if moved(0x181) <= i['offset']+80 < moved(0x24D)], None)
     assert settings_new[0][:2] == settings_old[0][:2] and settings_new[0][2][:5] == settings_old[0][2]
     assert [row[1] for row in settings_new[0][2][5:]] == PICTURE_SETTINGS and [len(row[4]) for row in settings_new[0][2][5:]] == [3, 3, 3, 4]
-    # The in-race Settings (pause menu, global 8): the game's three rows, then HUD.
+    # The in-race Settings (pause menu, global 8): the game's three rows, then HUD and Frame Smoothing.
     pause_old = initializer([i for i in before if 0x293 <= i['offset']+80 < 0x305], None)
     pause_new = initializer([i for i in after if moved(0x293) <= i['offset']+80 < moved(0x305)], None)
     assert pause_new[0][:2] == pause_old[0][:2] and pause_new[0][2][:3] == pause_old[0][2]
-    assert [row[1] for row in pause_new[0][2][3:]] == [1037] and len(pause_new[0][2][3][4]) == 4
+    assert [row[1] for row in pause_new[0][2][3:]] == [1037, 1038] and [len(row[4]) for row in pause_new[0][2][3:]] == [4, 4]
     # The Graphics block: card index 4 (global 1, field 0), the pane in
     # global 9, the shared editor, then past the original dispatch.
     block = [i for i in after if moved(DISPATCH, True) <= i['offset']+80 < moved(DISPATCH)]
@@ -196,7 +196,7 @@ with tempfile.TemporaryDirectory(prefix='pc-menu-test-', dir=ROOT/'out') as dire
     assert run.returncode != 0 and destination.read_bytes() == patched
     inventory = json.loads((ROOT/'out/menu-assets-inventory.json').read_text())
     existing = {int(t['id'], 16) for a in inventory for c in a['chunks'] for t in c.get('text_entries', [])}
-    assert not (existing & (set(range(0xFE504300, 0xFE50431F)) | set(range(0xFE504330, 0xFE504341))))
+    assert not (existing & (set(range(0xFE504300, 0xFE50431F)) | set(range(0xFE504330, 0xFE504343))))
     report = {'settings_rows_preserved': 5, 'pause_settings_rows': len(pause_new[0][2]), 'graphics_rows': len(pane[2]), 'cards': len(ORDER), 'update_card': ORDER.index('U'), 'setup_card': ORDER.index('S'), 'delta': delta,
               'relative_branches_verified': branch_count, 'relative_local_calls_verified': call_count,
               'other_scripts_unchanged': 26, 'malformed_inputs_rejected': 3,

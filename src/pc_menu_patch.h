@@ -38,6 +38,7 @@ inline constexpr Text kTexts[] = {
     {0xFE504334, "Anti-aliasing"}, {0xFE504335, "Vivid Colors"}, {0xFE504336, "Low"},
     {0xFE504337, "High"}, {0xFE504338, "Contrast"}, {0xFE504339, "Normal"},
     {0xFE50433D, "HUD"}, {0xFE50433E, "Original"}, {0xFE50433F, "Sharp"}, {0xFE504340, "HD"},
+    {0xFE504341, "Frame Smoothing"}, {0xFE504342, "Auto"},
     {0xFE50433A, "Black Level"}, {0xFE50433B, "Deeper"}, {0xFE50433C, "Deepest"},
     {kUpdateText, "Check for Updates"},
     // pc_menu.cpp adds this copy's version on another line.

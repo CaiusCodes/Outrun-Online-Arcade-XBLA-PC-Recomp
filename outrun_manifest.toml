@@ -18,3 +18,66 @@ includes = []
 0x824786B8 = {}
 # UI startup callback observed in both the development and user's install logs.
 0x82193BF0 = {}
+
+# Functions reachable only through data pointers (vtables, callbacks) or through
+# code-built addresses (lis+addi), with no bl caller and no .pdata entry, so the
+# automatic scan never registered them. List from darkuni/outrun-arcade-recomp
+# (outrun_arcade_overrides.toml, MIT licence, Copyright (c) 2026 darkuni; same
+# default.xex), confirmed on our image with tools/scan_pointer_funcs.py and
+# tools/scan_code_addr_funcs.py (28 November 2026). Includes the heap init
+# 0x822806D8 and the RtlRaiseException path 0x82281E5C.
+# Left out on purpose: 0x822CE614 and 0x824BCCF8 from that list. They are the
+# __except landing pads (JumpTarget in the SEH scope tables at 0x820CDEB0 and
+# 0x820CE240) inside sub_822CDA18 and sub_824BCBD8. As separate functions they
+# split those parents and turn 8 of their ordinary branches into REX_FATAL.
+0x821A68D0 = {}
+0x822806D8 = {}
+0x82281E5C = {}
+0x82281FD4 = {}
+0x822E63D8 = {}
+0x822E64E0 = {}
+0x822E6508 = {}
+0x822E6530 = {}
+0x822E6558 = {}
+0x822E6988 = {}
+0x822E69A8 = {}
+0x822E69B8 = {}
+0x822E69C8 = {}
+0x822E69D8 = {}
+0x822E69E8 = {}
+0x822E69F8 = {}
+0x822E6A08 = {}
+0x822E6A18 = {}
+0x822E6A28 = {}
+0x822E6A38 = {}
+0x8235F750 = {}
+0x82361A78 = {}
+0x82361AB4 = {}
+0x823624F8 = {}
+0x82362658 = {}
+0x823756D0 = {}
+0x8237C04C = {}
+0x8242A260 = {}
+0x8242A2B0 = {}
+0x82459D90 = {}
+0x824649A0 = {}
+0x8247D820 = {}
+0x8247D838 = {}
+0x82481760 = {}
+0x824817A8 = {}
+0x82486070 = {}
+0x82486090 = {}
+0x824860B0 = {}
+0x824860B8 = {}
+0x82486490 = {}
+0x82488010 = {}
+0x824883C0 = {}
+0x824883E8 = {}
+0x824883F0 = {}
+0x82488408 = {}
+0x82488410 = {}
+0x824BAEBC = {}
+0x824BCE70 = {}
+0x824BD1DC = {}
+0x824BD31C = {}
+0x824BD9DC = {}

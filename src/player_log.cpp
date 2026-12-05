@@ -1,6 +1,8 @@
 // Player log for bug reports (player_log.h, docs/PLAYER_LOG.md).
 #include "generated/default/outrun_init.h"
 #include "player_log.h"
+#include "crash_report.h"
+#include "graphics_api.h"
 #include "test_script.h"  // (before xinput.h, whose macros clash with rex/input)
 #include "outrun_build_label.h"
 #include <rex/chrono/clock.h>
@@ -11,6 +13,7 @@
 #include <rex/ui/imgui_dialog.h>
 #include <rex/ui/window.h>
 #include <imgui.h>
+#if defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -20,6 +23,12 @@
 #include <dinput.h>
 #include <gdiplus.h>
 #include <xinput.h>
+#else
+#include <SDL3/SDL.h>
+#include <sys/utsname.h>
+#include <fstream>
+#endif
+#include "win32_compat.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -51,6 +60,7 @@ REXCVAR_DEFINE_BOOL(outrun_mark_screenshot, true, "OutRun/Diagnostics",
 REXCVAR_DEFINE_BOOL(outrun_mark_trace, true, "OutRun/Diagnostics",
                     "Player log: with each F8 mark, trace the next frame draw by draw into a file beside the log (Plume)");
 
+namespace outrun::file_trace { void Arm(); }  // (file_trace.cpp)
 namespace outrun::player_log {
 namespace {
 // ---------------------------------------------------------------- tables
@@ -337,6 +347,7 @@ class Toast final : public rex::ui::ImGuiDialog {
 std::unique_ptr<Toast> g_toast;
 
 // ---------------------------------------------------------------- screenshot
+#if defined(_WIN32)
 bool PngEncoder(CLSID* clsid) {
   UINT count = 0, bytes = 0;
   Gdiplus::GetImageEncodersSize(&count, &bytes);
@@ -381,6 +392,7 @@ void SaveScreenshot(HWND hwnd, std::filesystem::path file, std::string toast) {
   }
   DeleteObject(bmp);
 }
+#endif
 
 void Mark() {
   int n;
@@ -418,18 +430,21 @@ void Mark() {
       !outrun::RequestMarkTrace((g_logs_dir / (std::string(stem) + "_frame.txt")).string()))
     REXLOG_INFO("Player mark: no frame trace (the classic renderer draws this game)");
 #endif
+#if defined(_WIN32)  // (Linux: no window screenshot yet; the log line is written)
   if (REXCVAR_GET(outrun_mark_screenshot) && g_window && !g_logs_dir.empty()) {
-    if (HWND hwnd = static_cast<HWND>(g_window->GetNativeWindowHandle())) {
+    if (HWND hwnd = OutrunWindowHandle(g_window)) {
       std::thread(SaveScreenshot, hwnd, g_logs_dir / (std::string(stem) + ".png"), toast).detach();
       return;
     }
   }
+#endif
   if (g_toast) g_toast->Show(toast);
 }
 
 // ---------------------------------------------------------------- startup header
 std::string Flag(const char* name) { return rex::cvar::GetFlagByName(name); }
 
+#if defined(_WIN32)
 std::string OsVersion() {
   using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
   OSVERSIONINFOW v{sizeof(v)};
@@ -507,16 +522,109 @@ std::string Controllers() {
   if (out.empty()) out = "none";
   return fmt::format("{} ({} XInput slot{} in use)", out, xinput, xinput == 1 ? "" : "s");
 }
+#else
+// Linux: the distribution's PRETTY_NAME and the kernel release.
+std::string OsVersion() {
+  std::string name = "Linux";
+  std::ifstream in("/etc/os-release");
+  for (std::string line; std::getline(in, line);) {
+    if (line.rfind("PRETTY_NAME=", 0) != 0) continue;
+    name = line.substr(12);
+    name.erase(std::remove(name.begin(), name.end(), '"'), name.end());
+  }
+  utsname u{};
+  if (uname(&u) == 0) name += fmt::format(" (kernel {})", u.release);
+  return name;
+}
+// The Vulkan device and driver are in the log's own GPU lines.
+std::string Adapter() { return "see the Vulkan device lines above"; }
+std::string Controllers() {
+  int count = 0;
+  SDL_JoystickID* ids = SDL_GetGamepads(&count);
+  std::string out;
+  for (int i = 0; ids && i < count; ++i) {
+    const char* name = SDL_GetGamepadNameForID(ids[i]);
+    out += (out.empty() ? "" : ", ") + std::string(name ? name : "gamepad");
+  }
+  SDL_free(ids);
+  return out.empty() ? std::string("none") : out;
+}
+#endif
 
-constexpr const char* kRowNames[14] = {"Display Mode", "Render Scale", "Show FPS", "Window Resolution", "Image Filter",
+// Processor name, thread count and the instruction sets that matter for the
+// build baseline (x86-64-v2: SSE4.2 + POPCNT; 0.9.0 needed x86-64-v3). GitHub issue #4.
+std::string CpuDescription() {
+#if defined(__x86_64__) || defined(_M_X64)
+  unsigned a = 0, b = 0, c = 0, d = 0;
+  auto cpuid = [&](unsigned leaf, unsigned sub) {
+    __asm__ volatile("cpuid" : "=a"(a), "=b"(b), "=c"(c), "=d"(d) : "a"(leaf), "c"(sub));
+  };
+  cpuid(0, 0);
+  const unsigned max_leaf = a;
+  cpuid(0x80000000u, 0);
+  std::string name;
+  if (a >= 0x80000004u) {
+    for (unsigned leaf = 0x80000002u; leaf <= 0x80000004u; ++leaf) {
+      cpuid(leaf, 0);
+      for (unsigned r : {a, b, c, d})
+        for (int i = 0; i < 4; ++i) name += char((r >> (8 * i)) & 0xFF);
+    }
+    name.erase(std::find(name.begin(), name.end(), '\0'), name.end());
+    name.erase(0, name.find_first_not_of(' '));
+    while (!name.empty() && name.back() == ' ') name.pop_back();
+  }
+  if (name.empty()) name = "unknown processor";
+  if (max_leaf < 1) return name;
+  cpuid(1, 0);
+  const unsigned ecx1 = c;
+  unsigned ebx7 = 0, ecx81 = 0;
+  if (max_leaf >= 7) {
+    cpuid(7, 0);
+    ebx7 = b;
+  }
+  cpuid(0x80000000u, 0);
+  if (a >= 0x80000001u) {
+    cpuid(0x80000001u, 0);
+    ecx81 = c;
+  }
+  // AVX needs the OS to save the YMM registers (OSXSAVE + XCR0 bits 1 and 2).
+  bool os_avx = false;
+  if (ecx1 & (1u << 27)) {
+    unsigned lo, hi;
+    __asm__ volatile("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+    os_avx = (lo & 6) == 6;
+  }
+  auto bit = [](unsigned reg, int n) { return ((reg >> n) & 1u) != 0; };
+  struct Feature { const char* name; bool on; };
+  const Feature f[] = {{"SSE4.1", bit(ecx1, 19)}, {"SSE4.2", bit(ecx1, 20)}, {"POPCNT", bit(ecx1, 23)},
+                       {"AVX", bit(ecx1, 28) && os_avx}, {"AVX2", bit(ebx7, 5) && os_avx},
+                       {"FMA", bit(ecx1, 12) && os_avx}, {"BMI1", bit(ebx7, 3)}, {"BMI2", bit(ebx7, 8)},
+                       {"LZCNT", bit(ecx81, 5)}, {"MOVBE", bit(ecx1, 22)}, {"F16C", bit(ecx1, 29)}};
+  std::string have, lack;
+  for (const auto& x : f) {
+    std::string& list = x.on ? have : lack;
+    list += (list.empty() ? "" : " ") + std::string(x.name);
+  }
+  const bool v2 = f[1].on && f[2].on;
+  const bool v3 = v2 && f[3].on && f[4].on && f[5].on && f[6].on && f[7].on && f[8].on && f[9].on && f[10].on;
+  return fmt::format("{} ({} threads); {}{}{}; level {}", name, std::thread::hardware_concurrency(), have,
+                     lack.empty() ? "" : "; lacks ", lack, v3 ? "x86-64-v3" : v2 ? "x86-64-v2" : "below x86-64-v2");
+#else
+  return fmt::format("{} threads", std::thread::hardware_concurrency());
+#endif
+}
+
+constexpr const char* kRowNames[15] = {"Display Mode", "Render Scale", "Show FPS", "Window Resolution", "Image Filter",
                                        "Aspect Ratio", "Renderer", "Graphics API", "Texture Filtering",
-                                       "Anti-aliasing", "Vivid Colors", "Contrast", "Black Level", "HUD"};
+                                       "Anti-aliasing", "Vivid Colors", "Contrast", "Black Level", "HUD",
+                                       "Frame Smoothing"};
 std::string RowValue(size_t row, unsigned v) {
   static const std::vector<std::vector<const char*>> kValues = {
       {"Windowed", "Fullscreen"}, {"1x", "2x", "3x"}, {"Off", "On"},
       {"1280x720", "1920x1080", "2560x1440", "3840x2160"}, {"Standard", "Sharpen", "FSR"}, {"16:9", "4:3"},
       {"Plume", "Classic"}, {"Direct3D 12", "Vulkan"}, {"Off", "2x", "4x", "8x", "16x"}, {"Off", "2x", "4x", "8x"},
-      {"Off", "Low", "High"}, {"Low", "Normal", "High"}, {"Normal", "Deeper", "Deepest"}, {"Original", "Sharp", "HD", "Off"}};
+      {"Off", "Low", "High"}, {"Low", "Normal", "High"}, {"Normal", "Deeper", "Deepest"}, {"Original", "Sharp", "HD", "Off"},
+      {"Off", "Auto", "2x", "4x"}};
   if (row < kValues.size() && v < kValues[row].size()) return kValues[row][v];
   return std::to_string(v);
 }
@@ -532,14 +640,19 @@ void LogHeader(rex::Runtime* runtime) {
   std::string window = "?";
   if (g_window) {
     RECT r{};
-    if (HWND h = static_cast<HWND>(g_window->GetNativeWindowHandle()); h && GetClientRect(h, &r))
+    if (HWND h = OutrunWindowHandle(g_window); h && GetClientRect(h, &r))
       window = fmt::format("{}x{}", r.right, r.bottom);
   }
+  std::string monitor = "?";
+#if defined(_WIN32)
   DEVMODEW dm{};
   dm.dmSize = sizeof(dm);
-  std::string monitor = "?";
   if (EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &dm))
     monitor = fmt::format("{}x{} @ {} Hz", dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency);
+#else
+  if (const SDL_DisplayMode* dm = SDL_GetCurrentDisplayMode(SDL_GetPrimaryDisplay()))
+    monitor = fmt::format("{}x{} @ {:.0f} Hz", dm->w, dm->h, dm->refresh_rate);
+#endif
   std::string settings;
   if (pc_menu::PrototypeActive()) {
     const auto v = pc_menu::CurrentSettings();
@@ -555,6 +668,13 @@ void LogHeader(rex::Runtime* runtime) {
   REXLOG_INFO("  OS:        {}", OsVersion());
   REXLOG_INFO("  Renderer:  {}, {} (gpu = {})", native ? "Plume (native)" : "Xenos (classic)",
               api == "vulkan" ? "Vulkan" : native || api == "d3d12" ? "Direct3D 12" : "auto API", api);
+  {
+    const auto& c = outrun::graphics_api::g_choice;
+    REXLOG_INFO("  Platform:  Wine/Proton {}, Steam Deck {}; graphics API {}",
+                c.wine ? (c.wine_version.empty() ? std::string("yes") : "yes (wine " + c.wine_version + ")") : "no",
+                c.steam_deck ? "yes" : "no", outrun::graphics_api::Describe(c));
+  }
+  REXLOG_INFO("  CPU:       {}", CpuDescription());
   REXLOG_INFO("  GPU:       {}", Adapter());
   REXLOG_INFO("  Display:   {}, window client {}, monitor {}", Flag("fullscreen") == "true" ? "fullscreen" : "windowed",
               window, monitor);
@@ -562,14 +682,17 @@ void LogHeader(rex::Runtime* runtime) {
   REXLOG_INFO("  Present:   vsync={} frame_limit={} fsr_quality={} letterbox={} tearing={} log_level={} log_max_files={}",
               opt("vsync"), opt("present_frame_limit"), opt("present_fsr_quality_mode"), opt("present_letterbox"),
               opt("outrun_present_allow_tearing"), opt("log_level"), opt("log_max_files"));
-  REXLOG_INFO("  Audio:     mute={} steering_loops={} initial_volume={}", opt("audio_mute"),
-              outrun::audio::SteeringLoopsSetting(), opt("outrun_audio_initial_volume"));
+  REXLOG_INFO("  Audio:     mute={} steering_loops={} initial_volume={} xma_start_latency_us={} "
+              "callout_hold_ms={} keep_confirm={}",
+              opt("audio_mute"), outrun::audio::SteeringLoopsSetting(), opt("outrun_audio_initial_volume"),
+              opt("xma_start_latency_us"), opt("outrun_callout_hold_ms"), opt("outrun_keep_confirm"));
   REXLOG_INFO("  Controls:  mnk_mode={}, controllers: {}", opt("mnk_mode"), Controllers());
   REXLOG_INFO("  Network:   private_match={} local_sessions={}{}", opt("net_private_match"), opt("outrun_local_sessions"),
               REXCVAR_GET(outrun_mark_key) ? "; F8 marks a bug in this log" : "");
   (void)runtime;
 }
 
+#if defined(_WIN32)
 LPTOP_LEVEL_EXCEPTION_FILTER g_previous_filter = nullptr;
 LONG WINAPI OnCrash(EXCEPTION_POINTERS* e) {
   std::string where;
@@ -580,9 +703,12 @@ LONG WINAPI OnCrash(EXCEPTION_POINTERS* e) {
   REXLOG_CRITICAL("CRASH: unhandled exception {:08X} at {}; last known: {}",
                   e && e->ExceptionRecord ? e->ExceptionRecord->ExceptionCode : 0,
                   e && e->ExceptionRecord ? fmt::ptr(e->ExceptionRecord->ExceptionAddress) : nullptr, where);
+  if (const char* report = outrun::crash_report::ReportName(); report && report[0])
+    REXLOG_CRITICAL("CRASH: report logs\\{} and minidump beside it", report);
   rex::FlushLogging();
   return g_previous_filter ? g_previous_filter(e) : EXCEPTION_CONTINUE_SEARCH;
 }
+#endif
 
 std::string GuestPath(uint8_t* base, uint32_t attributes) {
   if (!attributes) return {};
@@ -600,11 +726,16 @@ std::string GuestPath(uint8_t* base, uint32_t attributes) {
 extern "C" REX_FUNC(outrun_player_log_NtCreateFile) {
   const std::string path = GuestPath(base, ctx.r5.u32);
   const uint32_t access = ctx.r4.u32;  // (desired access, before the call)
+  const uint32_t share = ctx.r9.u32, disposition = ctx.r10.u32;
   g_nt_create_file(ctx, base);
   if (path.empty()) return;
-  if (REXCVAR_GET(outrun_log_files)) REXLOG_INFO("File: {} -> {:08X}", path, ctx.r3.u32);
+  if (REXCVAR_GET(outrun_log_files))
+    REXLOG_INFO("File: {} (access {:08X}, share {:X}, disposition {}) -> {:08X}", path, access, share, disposition, ctx.r3.u32);
   if (ctx.r3.u32 == 0) OnFile(path);
-  if (path.rfind("savedrive:", 0) == 0) OnSaveFile(path, access, ctx.r3.u32);
+  if (path.rfind("savedrive:", 0) == 0) {
+    outrun::file_trace::Arm();
+    OnSaveFile(path, access, ctx.r3.u32);
+  }
 }
 
 // XNetQosListen (the game's thunk sub_824752D8): a hosting game calls it
@@ -635,7 +766,12 @@ void Startup(rex::Runtime* runtime, rex::ui::Window* window, rex::ui::ImGuiDrawe
   }
   if (drawer) g_toast = std::make_unique<Toast>(drawer);
   LogHeader(runtime);
+#if defined(_WIN32)
   g_previous_filter = SetUnhandledExceptionFilter(OnCrash);
+  // The crash report (installed before the runtime) goes back on top; it
+  // writes logs\crash-*.txt/.dmp first, then calls OnCrash.
+  outrun::crash_report::Reassert();
+#endif
   if (!runtime || !runtime->memory()) return;
   g_base = runtime->memory()->virtual_membase();
   uint8_t* base = g_base;
@@ -710,7 +846,7 @@ void OnSwap() {
     // Display mode or window size changes (menu, Alt+Enter, dragging), once a second.
     if (g_window && (g_swaps % 60) == 0) {
       RECT r{};
-      if (HWND h = static_cast<HWND>(g_window->GetNativeWindowHandle()); h && GetClientRect(h, &r) && r.right > 0) {
+      if (HWND h = OutrunWindowHandle(g_window); h && GetClientRect(h, &r) && r.right > 0) {
         const std::string display =
             fmt::format("{} {}x{}", g_window->IsFullscreen() ? "fullscreen" : "windowed", r.right, r.bottom);
         if (display != g_display) {
@@ -746,7 +882,7 @@ void OnSwap() {
   if (mark) Mark();
 }
 
-void OnSettingsAccepted(const std::array<unsigned, 14>& before, const std::array<unsigned, 14>& after) {
+void OnSettingsAccepted(const std::array<unsigned, 15>& before, const std::array<unsigned, 15>& after) {
   std::string changed;
   for (size_t i = 0; i < after.size(); ++i)
     if (before[i] != after[i])

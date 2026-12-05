@@ -1,0 +1,351 @@
+diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
+index 9ac8d15..40a0084 100644
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -414,9 +414,12 @@ class PosixConditionBase {
+       if (timeout == std::chrono::milliseconds::max()) {
+         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+       } else {
+-        auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(end_time - now);
+-        auto sleep_time = std::min(remaining, std::chrono::milliseconds(1));
+-        std::this_thread::sleep_for(sleep_time);
++        // Not truncated to whole milliseconds: under 1 ms left became a zero
++        // sleep, so every 1 ms alertable slice (ComputeAlertableWaitTimeout)
++        // spun the whole time - the Audio Worker used ~80% of a core.
++        const std::chrono::steady_clock::duration remaining = end_time - now;
++        std::this_thread::sleep_for(
++            std::min<std::chrono::steady_clock::duration>(remaining, std::chrono::milliseconds(1)));
+       }
+     }
+   }
+diff --git a/src/ui/renderdoc_api.cpp b/src/ui/renderdoc_api.cpp
+index e1a5287..90bdb2e 100644
+--- a/src/ui/renderdoc_api.cpp
++++ b/src/ui/renderdoc_api.cpp
+@@ -12,6 +12,10 @@
+ #include <rex/logging.h>
+ #include <rex/ui/renderdoc_api.h>
+ 
++#if REX_PLATFORM_LINUX
++#include <dlfcn.h>
++#endif
++
+ namespace rex {
+ namespace ui {
+ 
+@@ -28,6 +32,16 @@ std::unique_ptr<RenderDocAPI> RenderDocAPI::CreateIfConnected() {
+   // Try to load the RenderDoc library. If RenderDoc is attached, the library
+   // should already be loaded into the process and this will increment the
+   // reference count. If not attached, the load will fail and we return nullptr.
++#if REX_PLATFORM_LINUX
++  // Only when RenderDoc already injected it: SteamOS and many distros install
++  // librenderdoc.so system-wide, and loading it ourselves switches RenderDoc's
++  // Vulkan capture hooks on for the whole run (Steam Deck: 40 fps instead of 60).
++  if (void* injected = dlopen(platform::lib_names::kRenderDoc, RTLD_NOW | RTLD_NOLOAD)) {
++    dlclose(injected);
++  } else {
++    return nullptr;
++  }
++#endif
+   if (!renderdoc_api->library_.Load(platform::lib_names::kRenderDoc)) {
+     return nullptr;
+   }
+diff --git a/src/core/filesystem_posix.cpp b/src/core/filesystem_posix.cpp
+index eb49e963..e932056b 100644
+--- a/src/core/filesystem_posix.cpp
++++ b/src/core/filesystem_posix.cpp
+@@ -170,28 +170,21 @@ std::unique_ptr<FileHandle> FileHandle::OpenExisting(const std::filesystem::path
+                                                      bool /*allow_share_delete*/) {
+   // POSIX allows unlinking/replacing an open file, so there is no share-delete
+   // analog to thread through here.
+-  int open_access = 0;
+-  if (desired_access & FileAccess::kGenericRead) {
+-    open_access |= O_RDONLY;
+-  }
+-  if (desired_access & FileAccess::kGenericWrite) {
+-    open_access |= O_WRONLY;
+-  }
+-  if (desired_access & FileAccess::kGenericExecute) {
+-    open_access |= O_RDONLY;
+-  }
+-  if (desired_access & FileAccess::kGenericAll) {
+-    open_access |= O_RDWR;
+-  }
+-  if (desired_access & FileAccess::kFileReadData) {
+-    open_access |= O_RDONLY;
+-  }
+-  if (desired_access & FileAccess::kFileWriteData) {
+-    open_access |= O_WRONLY;
+-  }
+-  if (desired_access & FileAccess::kFileAppendData) {
+-    open_access |= O_APPEND;
+-  }
++  // O_RDONLY/O_WRONLY/O_RDWR are values in the O_ACCMODE bits, not flags: a
++  // read+write open must be O_RDWR (it was O_WRONLY, so reads failed).
++  constexpr uint32_t kReadRights =
++      FileAccess::kGenericRead | FileAccess::kGenericAll | FileAccess::kFileReadData;
++  constexpr uint32_t kWriteRights = FileAccess::kGenericWrite | FileAccess::kGenericAll |
++                                    FileAccess::kFileWriteData | FileAccess::kFileAppendData;
++  const bool want_read = (desired_access & kReadRights) != 0;
++  const bool want_write = (desired_access & kWriteRights) != 0;
++  int open_access = O_RDONLY;
++  if (want_read && want_write) {
++    open_access = O_RDWR;
++  } else if (want_write) {
++    open_access = O_WRONLY;
++  }
++  // (No O_APPEND: writes go through pwrite with an explicit offset.)
+   int handle = open(path.c_str(), open_access);
+   if (handle == -1) {
+     // TODO(benvanik): pick correct response.
+diff --git a/src/filesystem/devices/host_path_entry.cpp b/src/filesystem/devices/host_path_entry.cpp
+index d0dce004..ca310765 100644
+--- a/src/filesystem/devices/host_path_entry.cpp
++++ b/src/filesystem/devices/host_path_entry.cpp
+@@ -75,11 +75,20 @@ bool HostPathEntry::Truncate() {
+   if (is_read_only() || (attributes_ & kFileAttributeDirectory)) {
+     return false;
+   }
+-  auto file = rex::filesystem::OpenFile(host_path_, "wb");
+-  if (!file) {
+-    return false;
++  auto file_handle = rex::filesystem::FileHandle::OpenExisting(
++      host_path_, FileAccess::kGenericWrite,
++      static_cast<HostPathDevice*>(device_)->allow_share_delete());
++  if (file_handle) {
++    if (!file_handle->SetLength(0)) {
++      return false;
++    }
++  } else {
++    auto file = rex::filesystem::OpenFile(host_path_, "wb");
++    if (!file) {
++      return false;
++    }
++    fclose(file);
+   }
+-  fclose(file);
+   size_ = 0;
+   allocation_size_ = 0;
+   return true;
+diff --git a/src/filesystem/virtual_file_system.cpp b/src/filesystem/virtual_file_system.cpp
+index a1b4dad9..17afa1e5 100644
+--- a/src/filesystem/virtual_file_system.cpp
++++ b/src/filesystem/virtual_file_system.cpp
+@@ -292,11 +292,13 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
+         assert_always();
+         return X_STATUS_ACCESS_DENIED;
+       case FileDisposition::kSuperscede:
+-        // Replace (by delete + recreate).
+-        if (!entry->Delete()) {
+-          return X_STATUS_ACCESS_DENIED;
++        // Replace: truncate in place, else delete + recreate.
++        if (!entry->Truncate()) {
++          if (!entry->Delete()) {
++            return X_STATUS_ACCESS_DENIED;
++          }
++          entry = nullptr;
+         }
+-        entry = nullptr;
+         *out_action = FileAction::kSuperseded;
+         break;
+       case FileDisposition::kOpen:
+@@ -306,12 +308,12 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry, const std::string_view p
+         break;
+       case FileDisposition::kOverwrite:
+       case FileDisposition::kOverwriteIf:
+-        // Overwrite by delete + recreate, or truncate if delete fails
+-        // (host file may be briefly locked by cloud sync, AV, etc.).
+-        if (entry->Delete()) {
++        // Overwrite: truncate in place, else delete + recreate.
++        if (!entry->Truncate()) {
++          if (!entry->Delete()) {
++            return X_STATUS_ACCESS_DENIED;
++          }
+           entry = nullptr;
+-        } else if (!entry->Truncate()) {
+-          return X_STATUS_ACCESS_DENIED;
+         }
+         *out_action = FileAction::kOverwritten;
+         break;
+diff --git a/src/graphics/graphics_system.cpp b/src/graphics/graphics_system.cpp
+index aa3b5c9a..714cff88 100644
+--- a/src/graphics/graphics_system.cpp
++++ b/src/graphics/graphics_system.cpp
+@@ -1,3 +1,7 @@
++#if !REX_PLATFORM_WIN32
++#include <time.h>
++#include <cerrno>
++#endif
+ #include <rex/graphics/frame_timing_log.h>
+ /**
+  ******************************************************************************
+@@ -204,8 +208,10 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
+         apply_scale();
+         uint64_t no_vsync_interval_ticks = std::max(uint64_t(1), guest_tick_frequency / 1000);
+         uint64_t last_frame_time = chrono::Clock::QueryGuestTickCount();
++#if REX_PLATFORM_WIN32
+         HANDLE wait_timer = CreateWaitableTimerExW(nullptr, nullptr,
+             CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
++#endif
+         uint64_t interval_ticks = (REXCVAR_GET(vsync) || REXCVAR_GET(fixed_guest_vblank))
+             ? vsync_interval_ticks : no_vsync_interval_ticks;
+         const uint64_t spin_ticks = std::max(uint64_t(1), guest_tick_frequency/1000);
+@@ -229,14 +235,22 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
+           const uint64_t remaining = interval_ticks-elapsed;
+           if (remaining > spin_ticks) {
+             const uint64_t sleep_ticks = remaining-spin_ticks;
++#if REX_PLATFORM_WIN32
+             LARGE_INTEGER due;
+             due.QuadPart = -std::max(int64_t(1), int64_t(double(sleep_ticks)*10000000.0/guest_tick_frequency));
+             if (wait_timer && SetWaitableTimer(wait_timer,&due,0,nullptr,nullptr,FALSE))
+               WaitForSingleObject(wait_timer,INFINITE);
+             else rex::thread::Sleep(std::chrono::microseconds(sleep_ticks*1000000ull/guest_tick_frequency));
++#else
++            const uint64_t ns = std::max<uint64_t>(1000, uint64_t(double(sleep_ticks) * 1e9 / double(guest_tick_frequency)));
++            timespec ts{time_t(ns / 1000000000ull), long(ns % 1000000000ull)};
++            while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR) {}
++#endif
+           } else rex::thread::MaybeYield();
+         }
++#if REX_PLATFORM_WIN32
+         if (wait_timer) CloseHandle(wait_timer);
++#endif
+         return 0;
+       }));
+   // TODO: set_can_debugger_suspend not yet ported
+diff --git a/src/kernel/xam/xam_netplay.cpp b/src/kernel/xam/xam_netplay.cpp
+index 4df1b88d..4b60fdbd 100644
+--- a/src/kernel/xam/xam_netplay.cpp
++++ b/src/kernel/xam/xam_netplay.cpp
+@@ -474,7 +474,7 @@ bool RelayStart(uint32_t* vip_out) {
+     // and start over, rather than leaving two of them on one socket.
+     r.stop = true;
+     std::this_thread::sleep_for(std::chrono::milliseconds(60));
+-    closesocket(r.socket);
++    CloseSocket(r.socket);
+     r.socket = kNoSocket;
+     r.stop = false;
+   }
+diff --git a/src/system/xsocket.cpp b/src/system/xsocket.cpp
+index e7a19398..fcc336e9 100644
+--- a/src/system/xsocket.cpp
++++ b/src/system/xsocket.cpp
+@@ -36,6 +36,18 @@
+ #endif
+ 
+ #include <rex/kernel/xam/netplay.h>
++#if !REX_PLATFORM_WIN32
++// OutRun's port re-bind (below) uses the Winsock names: POSIX stand-ins.
++#include <sys/ioctl.h>
++#include <unistd.h>
++namespace {
++inline int closesocket(uint64_t s) { return ::close(int(s)); }
++inline int ioctlsocket(uint64_t s, unsigned long request, u_long* value) {
++  int v = int(*value);
++  return ::ioctl(int(s), request, &v);
++}
++}  // namespace
++#endif
+ 
+ #include <algorithm>
+ #include <atomic>
+diff --git a/src/system/xthread.cpp b/src/system/xthread.cpp
+index e6766c87..81ca5b5f 100644
+--- a/src/system/xthread.cpp
++++ b/src/system/xthread.cpp
+@@ -942,14 +942,14 @@ X_STATUS XThread::Resume(uint32_t* out_suspend_count) {
+   bool should_resume_host = false;
+   {
+     std::lock_guard<std::mutex> lock(suspend_mutex_);
++    // As on Windows: a resume before the thread suspended itself is kept (the
++    // count wraps to 255), so its next self-suspend returns at once.
+     uint8_t previous = guest_thread->suspend_count;
+-    if (previous > 0) {
+-      guest_thread->suspend_count--;
+-    }
++    guest_thread->suspend_count = uint8_t(previous - 1);
+     if (out_suspend_count) {
+       *out_suspend_count = previous;
+     }
+-    should_resume_host = (guest_thread->suspend_count == 0);
++    should_resume_host = (previous == 1);
+     suspend_cv_.notify_all();
+   }
+ 
+@@ -991,7 +991,10 @@ uint32_t XThread::SelfSuspend() {
+   auto guest_thread = guest_object<X_KTHREAD>();
+   std::unique_lock<std::mutex> lock(suspend_mutex_);
+   uint32_t previous = guest_thread->suspend_count;
+-  guest_thread->suspend_count++;
++  guest_thread->suspend_count = uint8_t(previous + 1);
++  if (guest_thread->suspend_count == 0) {
++    return previous;  // a resume already arrived (wrapped to 0, as on Windows)
++  }
+   suspend_cv_.wait(lock, [guest_thread]() { return guest_thread->suspend_count == 0; });
+   return previous;
+ }
+diff --git a/src/ui/presenter.cpp b/src/ui/presenter.cpp
+index ba3a0409..d890a22a 100644
+--- a/src/ui/presenter.cpp
++++ b/src/ui/presenter.cpp
+@@ -290,7 +290,13 @@ GuestOutputPaintConfig BuildGuestOutputPaintConfigFromCVar() {
+ 
+ // Opaque UI-thread bridge avoids exposing feature-dependent config layouts to
+ // the game. Caller must schedule this through the window's UI dispatcher.
+-extern "C" __declspec(dllexport) bool outrun_apply_present_filter(void* value) {
++extern "C"
++#if defined(_WIN32)
++__declspec(dllexport)
++#else
++__attribute__((visibility("default")))
++#endif
++bool outrun_apply_present_filter(void* value) {
+ #if defined(REX_HAS_FIDELITYFX_SDK)
+   if (!value) return false;
+   static_cast<rex::ui::Presenter*>(value)->SetGuestOutputPaintConfigFromUIThread(
+diff --git a/src/ui/windowed_app_context_sdl.cpp b/src/ui/windowed_app_context_sdl.cpp
+index 0fa0974f..368b41a3 100644
+--- a/src/ui/windowed_app_context_sdl.cpp
++++ b/src/ui/windowed_app_context_sdl.cpp
+@@ -9,6 +9,7 @@
+  *              See LICENSE file in the project root for full license text.
+  */
+ 
++#include <vector>
+ #include <rex/ui/windowed_app_context_sdl.h>
+ 
+ #include <cstdlib>
+@@ -132,6 +133,15 @@ void SDLWindowedAppContext::ProcessEvent(SDL_Event& event) {
+       }
+       break;
+     }
++    case SDL_EVENT_QUIT: {
++      // SIGTERM / SIGINT (SDL's signal handlers) or the last window gone:
++      // close the windows as their close button does.
++      std::vector<WindowSDL*> open;
++      for (auto& [id, window] : windows_) open.push_back(window);
++      for (WindowSDL* window : open) window->RequestClose();
++      if (open.empty()) QuitFromUIThread();
++      break;
++    }
+     default:
+       break;
+   }
+diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
+index 3cc4e220..f0b1f788 100644
+--- a/thirdparty/CMakeLists.txt
++++ b/thirdparty/CMakeLists.txt
+@@ -260,7 +260,12 @@ set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
+ # Disable graphics APIs (unused without video)
+ set(SDL_OPENGL OFF CACHE BOOL "" FORCE)
+ set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+-set(SDL_VULKAN OFF CACHE BOOL "" FORCE)
++# OutRun (Linux): Plume makes its Vulkan surface through SDL, which needs SDL_VULKAN.
++if(UNIX AND NOT APPLE)
++    set(SDL_VULKAN ON CACHE BOOL "" FORCE)
++else()
++    set(SDL_VULKAN OFF CACHE BOOL "" FORCE)
++endif()
+ set(SDL_METAL OFF CACHE BOOL "" FORCE)
+ 
+ # Disable dummy drivers

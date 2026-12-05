@@ -1,4 +1,4 @@
-OutRun Online Arcade PC - 0.9.0
+OutRun Online Arcade PC - 0.9.1
 
 A native Windows PC port of OutRun Online Arcade (Xbox 360 / XBLA), built with
 ReXGlue static recompilation. You must provide your own copy of the game: this

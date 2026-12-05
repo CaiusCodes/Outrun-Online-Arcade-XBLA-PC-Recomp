@@ -11,8 +11,14 @@
 // is used if not). Nothing is sent but the request itself. OUTRUN_UPDATE_API
 // (an environment variable, for testing) points the game and the launcher at
 // another releases URL: https, or http on 127.0.0.1 / localhost.
+//
+// Linux: curl (SteamOS and every desktop distribution have it), run as a program,
+// for the check only; the release's download is the Linux tarball, which
+// "OutRun Online Arcade.sh --update" installs with resources/outrun_update.py
+// (that script downloads it and checks GitHub's SHA-256).
 #pragma once
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -22,8 +28,16 @@
 #include <windows.h>
 #include <bcrypt.h>
 #include <winhttp.h>
+#else
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -46,7 +60,14 @@ namespace outrun::update {
 #endif
 inline const char* const kRepository = OUTRUN_UPDATE_REPO;
 inline const char* const kZipPrefix = OUTRUN_UPDATE_ZIP_PREFIX;
+// The release's download for this build: the Windows ZIP, or the Linux tarball.
+#if defined(_WIN32)
+inline const char* const kAssetSuffix = ".zip";
+#else
+inline const char* const kAssetSuffix = "-linux-x86_64.tar.gz";
+#endif
 
+#if defined(_WIN32)
 inline std::wstring Widen(const std::string& s) {
   if (s.empty()) return {};
   const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
@@ -61,36 +82,82 @@ inline std::string Narrow(const std::wstring& w) {
   WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), &s[0], n, nullptr, nullptr);
   return s;
 }
+#else
+// (Linux: wchar_t is UTF-32.)
+inline std::wstring Widen(const std::string& s) {
+  std::wstring w;
+  for (size_t i = 0; i < s.size();) {
+    const unsigned char c = static_cast<unsigned char>(s[i]);
+    const int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
+    uint32_t v = n == 1 ? c : n == 2 ? (c & 0x1F) : n == 3 ? (c & 0x0F) : (c & 0x07);
+    for (int k = 1; k < n && i + size_t(k) < s.size(); ++k) v = (v << 6) | (static_cast<unsigned char>(s[i + size_t(k)]) & 0x3F);
+    w += wchar_t(v);
+    i += size_t(n);
+  }
+  return w;
+}
+inline std::string Narrow(const std::wstring& w) {
+  std::string s;
+  for (const wchar_t wc : w) {
+    const uint32_t c = uint32_t(wc);
+    if (c < 0x80) {
+      s += char(c);
+    } else if (c < 0x800) {
+      s += char(0xC0 | (c >> 6)), s += char(0x80 | (c & 0x3F));
+    } else if (c < 0x10000) {
+      s += char(0xE0 | (c >> 12)), s += char(0x80 | ((c >> 6) & 0x3F)), s += char(0x80 | (c & 0x3F));
+    } else {
+      s += char(0xF0 | (c >> 18)), s += char(0x80 | ((c >> 12) & 0x3F)), s += char(0x80 | ((c >> 6) & 0x3F)),
+          s += char(0x80 | (c & 0x3F));
+    }
+  }
+  return s;
+}
+#endif
 
 // The releases/latest address: OUTRUN_UPDATE_API if set, else this repository's
 // ("" when the build names none).
 inline std::wstring ApiUrl() {
+#if defined(_WIN32)
   wchar_t buffer[2048] = {};
   const DWORD n = GetEnvironmentVariableW(L"OUTRUN_UPDATE_API", buffer, 2048);
   if (n > 0 && n < 2048) return std::wstring(buffer, n);
+#else
+  if (const char* api = std::getenv("OUTRUN_UPDATE_API"); api && *api) return Widen(api);
+#endif
   if (!*kRepository) return {};
   return L"https://api.github.com/repos/" + Widen(kRepository) + L"/releases/latest";
 }
 
 // ---------------------------------------------------------------- JSON --
 // Just enough JSON for GitHub's release object.
+// (A field is its own struct, complete after Json: libstdc++ refuses a vector of
+// std::pair<std::string, Json> inside Json while Json is still incomplete.)
+struct JsonField;
 struct Json {
   enum Type { kNull, kBool, kNumber, kString, kArray, kObject } type = kNull;
   bool boolean = false;
   double number = 0;
   std::string text;
   std::vector<Json> items;
-  std::vector<std::pair<std::string, Json>> fields;
-  const Json* Get(const char* key) const {
-    for (const auto& f : fields)
-      if (f.first == key) return &f.second;
-    return nullptr;
-  }
-  std::string Str(const char* key) const {
-    const Json* j = Get(key);
-    return j && j->type == kString ? j->text : std::string();
-  }
+  std::vector<JsonField> fields;
+  const Json* Get(const char* key) const;
+  std::string Str(const char* key) const;
 };
+struct JsonField {
+  std::string first;
+  Json second;
+  JsonField(std::string key, Json value) : first(std::move(key)), second(std::move(value)) {}
+};
+inline const Json* Json::Get(const char* key) const {
+  for (const auto& f : fields)
+    if (f.first == key) return &f.second;
+  return nullptr;
+}
+inline std::string Json::Str(const char* key) const {
+  const Json* j = Get(key);
+  return j && j->type == kString ? j->text : std::string();
+}
 
 class JsonParser {
  public:
@@ -268,6 +335,75 @@ inline int CompareVersions(std::string a, std::string b) {
 }
 
 // ---------------------------------------------------------------- HTTP --
+#if !defined(_WIN32)
+// Linux: GET `url` (following redirects) into `body` with curl: https only, or
+// plain http on 127.0.0.1 / localhost (a test server through OUTRUN_UPDATE_API),
+// redirects held to the same. (No `file` or `progress` here: the Linux release
+// downloads with outrun_update.py.)
+inline bool HttpGet(const std::wstring& url, const std::wstring& agent, std::string* body, void* /*file*/,
+                    const std::function<bool(uint64_t, uint64_t)>& /*progress*/, std::string& error) {
+  const std::string address = Narrow(url);
+  const bool local = (address.rfind("http://127.0.0.1:", 0) == 0 || address.rfind("http://127.0.0.1/", 0) == 0 ||
+                      address.rfind("http://localhost:", 0) == 0 || address.rfind("http://localhost/", 0) == 0) &&
+                     address.find('@') == std::string::npos;
+  if (!local && address.rfind("https://", 0) != 0) {
+    error = "only HTTPS addresses are allowed";
+    return false;
+  }
+  const std::string proto = local ? "=http" : "=https";
+  std::vector<std::string> args = {"curl", "--silent", "--show-error", "--fail", "--location", "--max-time", "30",
+                                   "--max-filesize", "8388608", "--proto", proto, "--proto-redir", proto,
+                                   "--user-agent", Narrow(agent), "--header",
+                                   "Accept: application/vnd.github+json, application/octet-stream", "--", address};
+  std::vector<char*> argv;
+  for (auto& a : args) argv.push_back(a.data());
+  argv.push_back(nullptr);
+  int out[2];
+  if (pipe2(out, O_CLOEXEC) != 0) {
+    error = "networking could not start";
+    return false;
+  }
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, out[1], 1);
+  posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+  pid_t child = 0;
+  const int spawned = posix_spawnp(&child, "curl", &actions, nullptr, argv.data(), environ);
+  posix_spawn_file_actions_destroy(&actions);
+  close(out[1]);
+  if (spawned != 0) {
+    close(out[0]);
+    error = "curl is not installed";
+    return false;
+  }
+  std::string data;
+  char chunk[1 << 14];
+  for (;;) {
+    const ssize_t got = read(out[0], chunk, sizeof(chunk));
+    if (got < 0 && errno == EINTR) continue;
+    if (got <= 0) break;
+    if (data.size() < (8u << 20)) data.append(chunk, size_t(got));
+  }
+  close(out[0]);
+  int status = 0;
+  while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+  }
+  const int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  if (code != 0) {
+    error = code == 6 || code == 7 ? "could not reach GitHub (no internet connection?)"
+            : code == 28           ? "GitHub did not answer in time"
+            : code == 22           ? "GitHub refused the request (too many checks? try again in an hour)"
+                                   : "the check failed (curl " + std::to_string(code) + ")";
+    return false;
+  }
+  if (data.size() >= (8u << 20)) {
+    error = "the answer was too large";
+    return false;
+  }
+  if (body) *body = std::move(data);
+  return true;
+}
+#else
 // GET `url` (following redirects) into `body` or, with `file`, into that
 // file. `progress(done, total)` (total 0 if unknown) may return false to stop.
 inline bool HttpGet(const std::wstring& url, const std::wstring& agent, std::string* body, HANDLE file,
@@ -375,6 +511,7 @@ inline bool HttpGet(const std::wstring& url, const std::wstring& agent, std::str
   WinHttpCloseHandle(session);
   return ok;
 }
+#endif  // _WIN32
 
 // ------------------------------------------------------------- release --
 struct Release {
@@ -396,7 +533,8 @@ inline bool IsSha256(const std::string& s) {
   return true;
 }
 
-// The latest release: its version and its ZIP with the ZIP's SHA-256.
+// The latest release: its version and its download (the ZIP, or the Linux
+// tarball) with its SHA-256.
 inline bool LatestRelease(Release& out, const std::wstring& agent, std::string& error) {
   const std::wstring api = ApiUrl();
   if (api.empty()) {
@@ -419,7 +557,7 @@ inline bool LatestRelease(Release& out, const std::wstring& agent, std::string& 
     return false;
   }
   const Json* assets = root.Get("assets");
-  const std::string want = kZipPrefix + out.version + ".zip";
+  const std::string want = kZipPrefix + out.version + kAssetSuffix;
   std::string sha_url;
   if (assets && assets->type == Json::kArray) {
     for (const Json& a : assets->items) {
@@ -451,6 +589,7 @@ inline bool LatestRelease(Release& out, const std::wstring& agent, std::string& 
   return true;
 }
 
+#if defined(_WIN32)
 // SHA-256 of a file, as 64 lowercase hex digits ("" on failure).
 inline std::string FileSha256(const std::wstring& path) {
   HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
@@ -478,5 +617,6 @@ inline std::string FileSha256(const std::wstring& path) {
   CloseHandle(file);
   return hex;
 }
+#endif  // _WIN32
 
 }  // namespace outrun::update

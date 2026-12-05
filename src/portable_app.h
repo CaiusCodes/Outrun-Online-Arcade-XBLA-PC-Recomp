@@ -16,8 +16,9 @@
 #include "runtime_shortcuts.h"
 #include "userdata_location.h"
 #include "player_log.h"
+#include "graphics_api.h"
 #include <filesystem>
-#include <windows.h>
+#include "win32_compat.h"
 REXCVAR_DECLARE(bool,outrun_runtime_shortcuts);
 
 class OutrunPortableApp : public rex::ReXApp {
@@ -39,6 +40,7 @@ class OutrunPortableApp : public rex::ReXApp {
   void OnPreLaunchModule() override {
     // The runtime creates an SDL window; explicitly apply our embedded icon
     // to both title-bar and taskbar slots rather than the SDL default icon.
+#if defined(_WIN32)
     if(window()) {
       const auto handle=static_cast<HWND>(window()->GetNativeWindowHandle());
       if(handle) {
@@ -50,6 +52,7 @@ class OutrunPortableApp : public rex::ReXApp {
         }
       }
     }
+#endif
     outrun::multiplayer::Initialize(imgui_drawer(), window());
     outrun::menu_affordances::Initialize(imgui_drawer());
     outrun::build_label::Initialize(imgui_drawer());
@@ -73,16 +76,34 @@ class OutrunPortableApp : public rex::ReXApp {
   }
   void OnPreSetup(rex::RuntimeConfig& config) override {
     runtimeShortcutsEnabled_=REXCVAR_GET(outrun_runtime_shortcuts);
+    // The gpu cvar lives in the GPU plugin: load it first so pc-settings and
+    // the Graphics API rule below can read and set it (graphics_api.h).
+    if (!outrun::graphics_api::RegisterGpuPluginCvars())
+      REXLOG_WARN("rexgpu-xenos.dll could not be loaded early; Graphics API left to the plugin");
     outrun::pc_menu::LoadPrototypeSettings(config_path());
     outrun::multiplayer::Load(config_path());
     config.gpu_plugin = "xenos";
     // The native Plume renderer (native_gpu.cpp) hands its frames to the SDK's
-    // presenter and runs on its API: Direct3D 12 unless gpu = vulkan is set
-    // (auto would pick Vulkan on AMD and Intel GPUs; the native renderer's
-    // tested path is Direct3D 12). The Xenos plugin still supplies the vblank
-    // and stays the fallback if Plume cannot start.
-    if (rex::cvar::GetFlagByName("gpu_native") == "true" && rex::cvar::GetFlagByName("gpu") != "vulkan")
-      rex::cvar::SetFlagByName("gpu", "d3d12");
+    // presenter and runs on its API. The Xenos plugin still supplies the vblank
+    // and stays the fallback if Plume cannot start. "auto": Vulkan under
+    // Wine/Proton or on a Steam Deck, otherwise the plugin's own rule (NVIDIA
+    // Direct3D 12, others Vulkan); a player's own pick always wins
+    // (graphics_api.h). (0.9.0 tried to force Direct3D 12 here, but the cvar
+    // was not registered yet, so that never took effect.)
+    {
+      using namespace outrun::graphics_api;
+      std::string wineVersion;
+      const bool wine = RunningUnderWine(&wineVersion);
+      g_choice = Resolve(rex::cvar::GetFlagByName("gpu"), rex::cvar::GetFlagByName("gpu_native") == "true", wine,
+                         SteamDeckEnvironment());
+      g_choice.wine_version = wineVersion;
+      // Under Wine/Proton the Vulkan hand-off waited ~7 ms a frame for the GPU at Swap
+      // (Steam Deck): hand over the previous frame instead, as the Linux build does.
+      if (wine && !rex::cvar::SetFlagByName("gpu_native_vk_deferred_present", "true"))
+        REXLOG_WARN("Graphics API: could not set gpu_native_vk_deferred_present under Wine");
+      if (g_choice.resolved != "auto" && g_choice.resolved != g_choice.requested && !rex::cvar::SetFlagByName("gpu", g_choice.resolved))
+        REXLOG_WARN("Graphics API: could not set gpu = {}", g_choice.resolved);
+    }
     config.input_factory = [](bool) {
       auto input = std::make_unique<rex::input::InputSystem>(nullptr);
       auto pad = std::make_unique<rex::input::OutrunControllerInput>();

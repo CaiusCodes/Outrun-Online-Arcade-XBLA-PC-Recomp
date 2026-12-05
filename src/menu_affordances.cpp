@@ -5,7 +5,7 @@
 #include <imgui.h>
 #include <algorithm>
 #include <memory>
-#include <windows.h>
+#include "win32_compat.h"
 
 namespace outrun { bool NativeRendererActive(); }  // native_gpu.cpp
 namespace outrun::menu_affordances {

@@ -241,8 +241,81 @@ namespace Outrun.Setup {
         internal ProcessStartInfo LaunchInfo() {
             if(!Ready())throw new IOException("Browse for your original game package first.");
             string runtime=Path.Combine(Resources,"outrun.exe");if(!File.Exists(runtime))throw new IOException("Extract the complete portable ZIP including resources.");
+            string cpu=CpuCheck.Problem();if(cpu!=null)throw new CpuTooOldException(cpu);
             return new ProcessStartInfo(runtime){WorkingDirectory=Resources,UseShellExecute=false};
         }
         internal void Launch(){using(Lock()){RecoverLocked();Process.Start(LaunchInfo());}}
+    }
+
+    internal sealed class CpuTooOldException:Exception{internal CpuTooOldException(string m):base(m){}}
+
+    // The game is built for the x86-64-v2 baseline: SSE4.2 and POPCNT (Intel Core
+    // i3/i5/i7 from 2008 (Nehalem) on, AMD FX/APUs from 2011 on). On an older
+    // processor outrun.exe would stop with an illegal-instruction crash, so the
+    // launcher says so first. GitHub issue #4.
+    internal static class CpuCheck {
+        const uint PF_SSE4_2_INSTRUCTIONS_AVAILABLE=38;
+        [DllImport("kernel32.dll")] static extern bool IsProcessorFeaturePresent(uint feature);
+        [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr VirtualAlloc(IntPtr address,UIntPtr size,uint type,uint protect);
+        [DllImport("kernel32.dll",SetLastError=true)] static extern bool VirtualProtect(IntPtr address,UIntPtr size,uint protect,out uint old);
+        [DllImport("kernel32.dll",SetLastError=true)] static extern bool VirtualFree(IntPtr address,UIntPtr size,uint type);
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate void CpuidFn(int leaf,IntPtr regs);
+
+        // cpuid(leaf, int regs[4]) for x64: push rbx; mov r8,rdx; mov eax,ecx; xor ecx,ecx; cpuid;
+        // mov [r8],eax; mov [r8+4],ebx; mov [r8+8],ecx; mov [r8+12],edx; pop rbx; ret
+        static readonly byte[] Stub={0x53,0x49,0x89,0xD0,0x89,0xC8,0x31,0xC9,0x0F,0xA2,0x41,0x89,0x00,0x41,0x89,0x58,0x04,0x41,0x89,0x48,0x08,0x41,0x89,0x50,0x0C,0x5B,0xC3};
+
+        // EAX, EBX, ECX, EDX of CPUID leaf (subleaf 0), or null when it cannot be read.
+        internal static int[] Cpuid(int leaf) {
+            if(IntPtr.Size!=8)return null;
+            IntPtr code=IntPtr.Zero,regs=IntPtr.Zero;
+            try {
+                code=VirtualAlloc(IntPtr.Zero,(UIntPtr)4096,0x3000/*MEM_COMMIT|MEM_RESERVE*/,0x04/*PAGE_READWRITE*/);
+                if(code==IntPtr.Zero)return null;
+                Marshal.Copy(Stub,0,code,Stub.Length);
+                uint old;if(!VirtualProtect(code,(UIntPtr)4096,0x20/*PAGE_EXECUTE_READ*/,out old))return null;
+                regs=Marshal.AllocHGlobal(16);
+                ((CpuidFn)Marshal.GetDelegateForFunctionPointer(code,typeof(CpuidFn)))(leaf,regs);
+                var r=new int[4];Marshal.Copy(regs,r,0,4);return r;
+            }catch(Exception){return null;}
+            finally{if(regs!=IntPtr.Zero)Marshal.FreeHGlobal(regs);if(code!=IntPtr.Zero)VirtualFree(code,UIntPtr.Zero,0x8000/*MEM_RELEASE*/);}
+        }
+
+        [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct OsVersionInfo{public int size,major,minor,build,platform;[MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)]public string csd;}
+        [DllImport("ntdll.dll")] static extern int RtlGetVersion(ref OsVersionInfo info);
+        static int WindowsMajor(){var v=new OsVersionInfo{size=Marshal.SizeOf(typeof(OsVersionInfo))};return RtlGetVersion(ref v)==0?v.major:0;}
+
+        internal static string Name() {
+            var max=Cpuid(unchecked((int)0x80000000));
+            if(max==null||(uint)max[0]<0x80000004u)return null;
+            var b=new List<byte>();
+            for(int leaf=0;leaf<3;leaf++)foreach(int v in Cpuid(unchecked((int)0x80000002)+leaf))b.AddRange(BitConverter.GetBytes(v));
+            return Encoding.ASCII.GetString(b.ToArray()).TrimEnd('\0').Trim();
+        }
+
+        // null when the processor can run the game (or cannot be checked), else the message to show.
+        internal static string Problem() {
+            if(Environment.GetEnvironmentVariable("OUTRUN_SKIP_CPU_CHECK")=="1")return null;
+            bool sse42,popcnt;
+            var leaf1=Cpuid(0)!=null&&Cpuid(0)[0]>=1?Cpuid(1):null;
+            if(leaf1!=null){sse42=(leaf1[2]&(1<<20))!=0;popcnt=(leaf1[2]&(1<<23))!=0;}
+            else{
+                // No CPUID: ask Windows. It reports SSE4.2 from Windows 10 on (older versions
+                // answer false for flags they don't know, so then let the game try). POPCNT has
+                // no flag; every SSE4.2 processor has it.
+                try{if(WindowsMajor()<10||IsProcessorFeaturePresent(PF_SSE4_2_INSTRUCTIONS_AVAILABLE))return null;}catch(Exception){return null;}
+                sse42=false;popcnt=true;
+            }
+            if(sse42&&popcnt)return null;
+            var missing=new List<string>();if(!sse42)missing.Add("SSE4.2");if(!popcnt)missing.Add("POPCNT");
+            return Message(leaf1!=null?Name():null,missing);
+        }
+
+        internal static string Message(string name,List<string> missing) {
+            return "This processor is too old for OutRun Online Arcade."+Environment.NewLine+Environment.NewLine+
+                (name!=null?"Processor: "+name+Environment.NewLine:"")+
+                "Missing: "+string.Join(" and ",missing)+" instructions."+Environment.NewLine+Environment.NewLine+
+                "The game needs an x86-64 processor with SSE4.2 and POPCNT (x86-64-v2): Intel Core i3/i5/i7 (2008 or later) or AMD FX, Ryzen or newer.";
+        }
     }
 }

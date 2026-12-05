@@ -11,7 +11,7 @@
 #include <rex/cvar.h>
 #include <rex/logging.h>
 #if defined(_WIN32)
-#include <windows.h>
+#include "win32_compat.h"
 #endif
 namespace outrun::timing {
 class Stream {

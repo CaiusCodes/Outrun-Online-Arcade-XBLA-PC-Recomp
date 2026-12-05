@@ -1,5 +1,9 @@
 #include "pc_settings_store.h"
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "atomic_file_posix.h"
+#endif
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -13,9 +17,11 @@
 namespace outrun::pc_menu {
 namespace {
 constexpr unsigned kSamples[] = {1, 2, 4, 8};
+// First line of files that write gpu only when the player picked it.
+constexpr char kHeader[] = "# OutRun PC display settings (gpu only once picked in Settings).";
 void Validate(const SettingsValues& v) {
   if (v[0] > 1 || v[1] > 2 || v[2] > 1 || v[3] > 3 || v[4] > 2 || v[5] > 1 || v[6] > 1 || v[7] > 1 || v[8] > 4 ||
-      v[9] > 3 || v[10] > 2 || v[11] > 2 || v[12] > 2 || v[13] > 3)
+      v[9] > 3 || v[10] > 2 || v[11] > 2 || v[12] > 2 || v[13] > 3 || v[14] > 3)
     throw std::runtime_error("Invalid PC settings value");
 }
 std::string Trim(std::string s) {
@@ -23,10 +29,13 @@ std::string Trim(std::string s) {
   if (first == std::string::npos) return {};
   return s.substr(first, s.find_last_not_of(" \t\r\n")-first+1);
 }
+#if defined(_WIN32)
 [[noreturn]] void WinError(const char* action, DWORD code) {
   throw std::system_error(int(code), std::system_category(), action);
 }
+#endif
 }
+constexpr unsigned kFrameSmoothing[4] = {0, 1, 2, 4};  // row value -> outrun_frame_smoothing
 const char* const kSaturation[3] = {"1.0", "1.15", "1.3"};
 const char* const kContrast[3] = {"0.9", "1.0", "1.15"};
 const char* const kBlackLevel[3] = {"0.0", "0.03", "0.06"};
@@ -75,6 +84,7 @@ std::optional<SettingsValues> LoadSettings(const std::filesystem::path& path) {
     else if (key == "color_contrast") index = 11;
     else if (key == "color_black_level") index = 12;
     else if (key == "outrun_hud") index = 13;
+    else if (key == "outrun_frame_smoothing") index = 14;
     else if (key == "presentation_vsync") index = 31;
     else throw std::runtime_error("Unknown PC settings field");
     if (seen & (1u << index)) throw std::runtime_error("Duplicate PC settings field");
@@ -107,6 +117,10 @@ std::optional<SettingsValues> LoadSettings(const std::filesystem::path& path) {
     } else if (index == 13) {
       if (value.size()!=1 || value[0]<'0' || value[0]>'3') throw std::runtime_error("Invalid HUD setting");
       result[13]=unsigned(value[0]-'0');
+    } else if (index == 14) {  // the cvar's 0-4 (pictures a frame); 3 is shown as 2x
+      if (value.size()!=1 || value[0]<'0' || value[0]>'4') throw std::runtime_error("Invalid frame smoothing setting");
+      constexpr unsigned rows[] = {0, 1, 2, 2, 3};
+      result[14]=rows[value[0]-'0'];
     } else if (index >= 10 && index <= 12) {
       // Numbers as the cvars take them; a hand-edited value takes the nearest choice.
       char* end = nullptr;
@@ -124,24 +138,41 @@ std::optional<SettingsValues> LoadSettings(const std::filesystem::path& path) {
   Validate(result);
   return result;
 }
-void SaveSettings(const std::filesystem::path& path, const SettingsValues& values) {
+SavedApi SavedGraphicsApi(const std::filesystem::path& path) {
+  std::ifstream file(path);
+  std::string line;
+  bool marked = false, api = false;
+  for (bool first = true; std::getline(file, line); first = false) {
+    if (first && Trim(line) == kHeader) marked = true;
+    const auto comment = line.find('#');
+    if (comment != std::string::npos) line.resize(comment);
+    const auto equals = line.find('=');
+    if (equals != std::string::npos && Trim(line.substr(0, equals)) == "gpu") api = true;
+  }
+  return !api ? SavedApi::None : marked ? SavedApi::Chosen : SavedApi::Legacy;
+}
+void SaveSettings(const std::filesystem::path& path, const SettingsValues& values, bool write_api) {
   Validate(values);
   std::ostringstream contents;
-  contents << "# OutRun PC display settings.\n"
+  contents << kHeader << '\n'
            << "fullscreen = " << (values[0] ? "true" : "false") << '\n'
            << "resolution_scale = " << values[1]+1 << '\n'
            << "show_fps = " << (values[2] ? "true" : "false") << '\n'
            << "outrun_window_resolution = " << values[3] << '\n'
            << "outrun_present_filter = " << values[4] << '\n'
-           << "outrun_aspect_ratio = " << values[5] << '\n'
-           << "gpu = " << (values[7] ? "\"vulkan\"" : "\"d3d12\"") << '\n'
-           << "gpu_native_texture_filtering = " << values[8] << '\n'
+           << "outrun_aspect_ratio = " << values[5] << '\n';
+  if (write_api) contents << "gpu = " << (values[7] ? "\"vulkan\"" : "\"d3d12\"") << '\n';
+  contents << "gpu_native_texture_filtering = " << values[8] << '\n'
            << "gpu_native_msaa = " << kSamples[values[9]] << '\n'
            << "color_saturation = " << kSaturation[values[10]] << '\n'
            << "color_contrast = " << kContrast[values[11]] << '\n'
            << "color_black_level = " << kBlackLevel[values[12]] << '\n'
-           << "outrun_hud = " << values[13] << '\n';
+           << "outrun_hud = " << values[13] << '\n'
+           << "outrun_frame_smoothing = " << kFrameSmoothing[values[14]] << '\n';
   const auto bytes = contents.str();
+#if !defined(_WIN32)
+  files::WriteStaged(path, bytes, true, "Save PC settings");
+#else
   static std::atomic<unsigned> sequence{};
   std::filesystem::path staging;
   HANDLE file = INVALID_HANDLE_VALUE;
@@ -169,5 +200,6 @@ void SaveSettings(const std::filesystem::path& path, const SettingsValues& value
     DeleteFileW(staging.c_str()); // Only this invocation's exclusively created staging file.
     WinError("Save PC settings", error);
   }
+#endif
 }
 }

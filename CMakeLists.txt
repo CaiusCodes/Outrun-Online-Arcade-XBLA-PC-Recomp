@@ -130,8 +130,11 @@ set(OUTRUN_SOURCES
     src/audio_transition_trace.cpp
     src/audio_start_volume.cpp
     src/audio_voice_properties.cpp
+    src/callout_hold.cpp
+    src/voice_keep_confirm.cpp
     src/keyboard_context.cpp
     src/player_log.cpp
+    src/crash_report.cpp
     src/controller_prompts.cpp
     src/menu_affordances.cpp
     src/build_label.cpp
@@ -139,7 +142,6 @@ set(OUTRUN_SOURCES
     src/ui_font.cpp
     src/busy_panel.cpp
     src/restart_prompt.cpp
-    src/update_prompt.cpp
     src/exit_game.cpp
     src/gpu_wait_hook.cpp
     src/gpu_wait_backoff.cpp
@@ -156,12 +158,29 @@ set(OUTRUN_SOURCES
     src/multiplayer_options.cpp
     src/multiplayer_settings.cpp
     src/multiplayer_ping.cpp
+    src/test_capture.cpp
+    src/audio_barrier.cpp
+    src/file_trace.cpp
 )
+# Help & Options > Check for Updates / Setup: WinHTTP and the Windows launcher;
+# on Linux curl and "OutRun Online Arcade.sh --update" (resources/outrun_update.py).
+list(APPEND OUTRUN_SOURCES src/update_prompt.cpp)
 
 # The release version: the title screen (src/build_label.cpp), the build label
 # and the executable's file version (src/outrun.rc.in).
-set(OUTRUN_VERSION "0.9.0")
-string(REPLACE "." "," OUTRUN_VERSION_COMMAS "${OUTRUN_VERSION}")
+set(OUTRUN_VERSION "0.9.1")
+# The file version is four numbers: X.Y[.Z] and a letter as the fourth (0.9.1 = 0,9,1,0; a letter suffix such as 0.9a = 0,9,0,1).
+string(REGEX MATCH "^([0-9]+)\.([0-9]+)(\.([0-9]+))?([a-z]?)" _or_v "${OUTRUN_VERSION}")
+set(_or_patch "${CMAKE_MATCH_4}")
+if(_or_patch STREQUAL "")
+    set(_or_patch 0)
+endif()
+set(_or_letter 0)
+if(NOT "${CMAKE_MATCH_5}" STREQUAL "")
+    string(FIND "abcdefghijklmnopqrstuvwxyz" "${CMAKE_MATCH_5}" _or_letter)
+    math(EXPR _or_letter "${_or_letter} + 1")
+endif()
+set(OUTRUN_VERSION_COMMAS "${CMAKE_MATCH_1},${CMAKE_MATCH_2},${_or_patch},${_or_letter}")
 if(WIN32)
     enable_language(RC)
     configure_file(src/outrun.rc.in "${CMAKE_CURRENT_BINARY_DIR}/outrun.rc" @ONLY)
@@ -172,9 +191,23 @@ else()
 endif()
 
 rexglue_setup_target(outrun GPU_PLUGINS xenos)
-target_link_libraries(outrun PRIVATE ws2_32 iphlpapi xinput9_1_0 winhttp bcrypt)
-# Player log (src/player_log.cpp): adapter and driver, controller names, F8 screenshots.
-target_link_libraries(outrun PRIVATE dxgi dinput8 dxguid gdiplus)
+if(WIN32)
+    target_link_libraries(outrun PRIVATE ws2_32 iphlpapi xinput9_1_0 winhttp bcrypt)
+    # Player log (src/player_log.cpp): adapter and driver, controller names, F8 screenshots.
+    target_link_libraries(outrun PRIVATE dxgi dinput8 dxguid gdiplus)
+else()
+    # Linux (src/win32_compat.h): SDL3 for the pad, keys and window, dlopen/dlsym.
+    # (atomic: std::atomic of the menu pointer's structs, which are not lock-free)
+    target_link_libraries(outrun PRIVATE ${CMAKE_DL_LIBS} atomic)
+    # One SDL for the whole game: librexruntime.so has SDL3 built in and exports it, but the
+    # installed rex::runtime target also hands the static libSDL3.a to the executable, which
+    # then had a second, uninitialised SDL (its Vulkan calls jumped to address 0). The game
+    # uses SDL's headers only and links against the runtime's copy.
+    get_target_property(_or_rt_libs rex::runtime INTERFACE_LINK_LIBRARIES)
+    list(REMOVE_ITEM _or_rt_libs SDL3::SDL3-static SDL3::SDL3)
+    set_target_properties(rex::runtime PROPERTIES INTERFACE_LINK_LIBRARIES "${_or_rt_libs}")
+    target_include_directories(outrun PRIVATE "${OUTRUN_SDK_PREFIX}/include")
+endif()
 
 # Help & Options > Check for Updates (src/outrun_update.h, docs/UPDATES.md): the
 # GitHub repository ("owner/name") whose latest release is offered, and the
@@ -285,6 +318,71 @@ if(WIN32 AND OUTRUN_NATIVE_RENDERER)
     # Settings > HUD = HD: the redrawn HUD art (tools/hud-art/make_hud_art.py), beside the exe in hud.
     add_custom_command(TARGET outrun POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/native/hud" "$<TARGET_FILE_DIR:outrun>/hud")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND OUTRUN_NATIVE_RENDERER)
+    # The same renderer on Linux: Plume's Vulkan backend only (SDL windows:
+    # PLUME_SDL_VULKAN_ENABLED, the SDK's volk), XenosRecomp, and DXC's
+    # libdxcompiler.so (HLSL -> SPIR-V; no dxil needed), staged beside the
+    # game. Frames reach the SDK's Vulkan presenter through system memory
+    # (src/native_vk_output.cpp), as on Windows with gpu = vulkan.
+    set(OUTRUN_PLUME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/out/dependencies/plume" CACHE PATH "Plume checkout")
+    set(OUTRUN_XENOSRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/out/dependencies/XenosRecomp" CACHE PATH "XenosRecomp checkout")
+    set(_or_xr "${OUTRUN_XENOSRECOMP_DIR}/XenosRecomp")
+    set(_or_dxc "${OUTRUN_XENOSRECOMP_DIR}/thirdparty/dxc-bin")
+    if(NOT EXISTS "${OUTRUN_PLUME_DIR}/plume_vulkan.cpp" OR NOT EXISTS "${_or_dxc}/lib/x64/libdxcompiler.so")
+        message(FATAL_ERROR "Native renderer libraries missing (Plume, XenosRecomp with dxc-bin), "
+                            "or configure with -DOUTRUN_NATIVE_RENDERER=OFF")
+    endif()
+    add_library(outrun_native OBJECT src/native_gpu.cpp src/native_shaders.cpp src/native_vk_output.cpp src/guarded_read.cpp)
+    target_compile_features(outrun_native PRIVATE cxx_std_23)
+    target_include_directories(outrun_native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${REXGLUE_ENTRYPOINT_INCLUDE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}/generated_include")
+    target_compile_options(outrun_native PRIVATE "-iquote${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(outrun_native PRIVATE rex::runtime)
+    rexglue_apply_target_settings(outrun_native)
+    target_link_libraries(outrun PRIVATE outrun_native)
+    target_compile_definitions(outrun PRIVATE OUTRUN_HAS_NATIVE=1)
+    add_library(outrun_plume STATIC "${OUTRUN_PLUME_DIR}/plume_vulkan.cpp")
+    set_property(TARGET outrun_plume PROPERTY POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(outrun_plume PUBLIC
+        "${OUTRUN_PLUME_DIR}"
+        "${OUTRUN_PLUME_DIR}/contrib/volk"
+        "${OUTRUN_PLUME_DIR}/contrib/VulkanMemoryAllocator/include")
+    target_include_directories(outrun_plume BEFORE PUBLIC "${OUTRUN_PLUME_DIR}/contrib/Vulkan-Headers/include")
+    target_include_directories(outrun_native BEFORE PRIVATE "${OUTRUN_PLUME_DIR}/contrib/Vulkan-Headers/include")
+    set_property(SOURCE src/native_vk_output.cpp src/native_gpu.cpp APPEND PROPERTY INCLUDE_DIRECTORIES
+                 "${OUTRUN_SDK_PREFIX}/include/renderdoc")
+    target_compile_definitions(outrun_plume PUBLIC PLUME_SDL_VULKAN_ENABLED)
+    # The SDK links volk (libvolk.a) into the game: Plume's Vulkan backend uses that copy.
+    target_compile_definitions(outrun_plume PRIVATE PLUME_EXTERNAL_VOLK)
+    target_compile_options(outrun_plume PRIVATE -w)
+    target_include_directories(outrun_plume PRIVATE "${OUTRUN_SDK_PREFIX}/include")  # (SDL3: the runtime's copy, see above)
+    target_link_libraries(outrun_plume PUBLIC ${CMAKE_DL_LIBS})
+    target_link_libraries(outrun_native PRIVATE outrun_plume)
+    add_library(outrun_xenosrecomp STATIC "${_or_xr}/shader_recompiler.cpp")
+    set_property(TARGET outrun_xenosrecomp PROPERTY POSITION_INDEPENDENT_CODE ON)
+    target_include_directories(outrun_xenosrecomp PUBLIC
+        "${_or_xr}"
+        "${_or_dxc}/inc"
+        "${OUTRUN_XENOSRECOMP_DIR}/thirdparty/smol-v/source"
+        "${OUTRUN_XENOSRECOMP_DIR}/thirdparty/zstd/lib"
+        "${OUTRUN_XENOSRECOMP_DIR}/thirdparty/xxHash")
+    target_precompile_headers(outrun_xenosrecomp PRIVATE "${_or_xr}/pch.h")
+    target_compile_options(outrun_xenosrecomp PRIVATE -w -fms-extensions)
+    target_link_libraries(outrun_xenosrecomp PUBLIC fmt::fmt)
+    target_link_libraries(outrun_native PRIVATE outrun_xenosrecomp)
+    # DXC's WinAdapter.h declares its COM interfaces with __declspec(uuid(...)).
+    set_property(SOURCE src/native_shaders.cpp APPEND PROPERTY COMPILE_OPTIONS -fms-extensions)
+    file(READ "${_or_xr}/shader_common.h" _or_shader_common)
+    file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated_include/outrun_shader_common.inc"
+        CONTENT "// Generated from XenosRecomp/shader_common.h by CMakeLists.txt.\nR\"ORSC(@_or_shader_common@)ORSC\"\n"
+        @ONLY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_or_xr}/shader_common.h")
+    add_custom_command(TARGET outrun POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${_or_dxc}/lib/x64/libdxcompiler.so"
+            "${CMAKE_CURRENT_SOURCE_DIR}/native/native_pipelines.bin" "$<TARGET_FILE_DIR:outrun>")
+    add_custom_command(TARGET outrun POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/native/hud" "$<TARGET_FILE_DIR:outrun>/hud")
 endif()
 
 if(BUILD_TESTING)
@@ -353,6 +451,12 @@ if(BUILD_TESTING)
     target_include_directories(audio_voice_properties_test PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(audio_voice_properties_test PRIVATE rex::runtime)
     add_test(NAME audio_voice_properties COMMAND audio_voice_properties_test)
+    add_executable(audio_hold_rules_test tests/audio_hold_rules_test.cpp)
+    target_include_directories(audio_hold_rules_test PRIVATE src)
+    add_test(NAME audio_hold_rules COMMAND audio_hold_rules_test)
+    add_executable(crash_report_test tests/crash_report_test.cpp src/crash_report.cpp)
+    target_include_directories(crash_report_test PRIVATE src)
+    add_test(NAME crash_report COMMAND crash_report_test)
     add_executable(menu_pointer_geometry_test tests/menu_pointer_geometry_test.cpp)
     target_include_directories(menu_pointer_geometry_test PRIVATE src)
     add_test(NAME menu_pointer_geometry COMMAND menu_pointer_geometry_test)
@@ -364,6 +468,10 @@ if(BUILD_TESTING)
     target_include_directories(controller_prompts_test PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(controller_prompts_test PRIVATE rex::runtime)
     add_test(NAME controller_prompt_visibility COMMAND controller_prompts_test)
+    add_executable(steam_key_guard_test tests/steam_key_guard_test.cpp)
+    target_include_directories(steam_key_guard_test PRIVATE src)
+    target_link_libraries(steam_key_guard_test PRIVATE rex::runtime)
+    add_test(NAME steam_desktop_keys COMMAND steam_key_guard_test)
     # Manual probe for the isolated aspect runtime; not a default regression
     # until its SDK correction has been validated and promoted.
     add_executable(video_aspect_probe tests/video_aspect_probe.cpp)
@@ -409,6 +517,9 @@ if(BUILD_TESTING)
     add_executable(pc_settings_store_test tests/pc_settings_store_test.cpp src/pc_settings_store.cpp)
     target_include_directories(pc_settings_store_test PRIVATE src)
     add_test(NAME pc_settings_persistence COMMAND pc_settings_store_test)
+    add_executable(graphics_api_test tests/graphics_api_test.cpp)
+    target_include_directories(graphics_api_test PRIVATE src)
+    add_test(NAME graphics_api_auto COMMAND graphics_api_test)
     add_executable(renderer_work_queue_test tests/renderer_work_queue_test.cpp)
     target_include_directories(renderer_work_queue_test PRIVATE src)
     add_test(NAME renderer_work_queue COMMAND renderer_work_queue_test)
@@ -425,4 +536,7 @@ endif()
 if(WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     target_compile_options(outrun PRIVATE -g -gcodeview)
     target_link_options(outrun PRIVATE "LINKER:/DEBUG")
+    # Link map beside outrun.exe (crash reports give outrun.exe+offset); kept
+    # with each build's local output, not part of the release ZIP.
+    target_link_options(outrun PRIVATE "LINKER:/MAP:$<TARGET_FILE_DIR:outrun>/outrun.map")
 endif()

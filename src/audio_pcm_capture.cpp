@@ -1,7 +1,7 @@
 #include "audio_pcm_capture.h"
 #include <rex/cvar.h>
 #include <rex/logging.h>
-#include <windows.h>
+#include "win32_compat.h"
 #include <mutex>
 #include <vector>
 #include <array>

@@ -4,6 +4,7 @@
 
 #include "native_shaders.h"
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -12,6 +13,11 @@
 #endif
 #include <windows.h>
 #include <objidl.h>  // IStream and friends, left out by WIN32_LEAN_AND_MEAN, for dxcapi.h
+#else
+#include <dxcapi.h>  // (first: its WinAdapter.h types, which win32_compat.h then leaves alone)
+#include "win32_compat.h"
+#include <dlfcn.h>
+#endif
 
 #include <dxcapi.h>
 
@@ -76,7 +82,7 @@ std::atomic<bool> g_spirv{false};
 
 std::wstring file_name(uint64_t hash, bool vertex, const wchar_t* ext) {
   wchar_t name[64];
-  swprintf(name, 64, L"\\%016llX.%s.%s", static_cast<unsigned long long>(hash), vertex ? L"vs" : L"ps", ext);
+  swprintf(name, 64, L"\\%016llX.%ls.%ls", static_cast<unsigned long long>(hash), vertex ? L"vs" : L"ps", ext);
   return CacheDir() + name;
 }
 
@@ -161,8 +167,16 @@ struct Dxc {
   // shader is translated: the exe must still start without it (Xenos mode).
   Dxc() {
     static const auto create = [] {
+#if defined(_WIN32)
       HMODULE dll = LoadLibraryW(L"dxcompiler.dll");
       return dll ? reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(dll, "DxcCreateInstance")) : nullptr;
+#else
+      // libdxcompiler.so beside the game (SPIR-V needs no dxil library).
+      const auto so = outrun::compat::HostPath((exe_folder() + L"/libdxcompiler.so").c_str());
+      void* dll = dlopen(so.c_str(), RTLD_NOW | RTLD_LOCAL);
+      if (!dll) dll = dlopen("libdxcompiler.so", RTLD_NOW | RTLD_LOCAL);
+      return dll ? reinterpret_cast<DxcCreateInstanceProc>(dlsym(dll, "DxcCreateInstance")) : nullptr;
+#endif
     }();
     if (!create) return;
     create(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler));

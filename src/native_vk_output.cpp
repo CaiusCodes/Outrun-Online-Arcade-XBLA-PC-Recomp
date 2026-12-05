@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -90,7 +91,10 @@ struct PushConstants {
   float highlight_scale, highlight[4];
 };
 
-constexpr uint32_t kSlots = 3;
+// 6: Frame Smoothing's in-between pictures each need one (native_gpu.cpp, Out::kOutMax); 3 in turn otherwise.
+constexpr uint32_t kSlots = 6;
+// Staging (game thread) and Present (the present thread with Frame Smoothing) touch the slots' fences.
+std::mutex g_slots_mutex;
 
 struct Output {
   VulkanPresenter* presenter = nullptr;
@@ -284,7 +288,8 @@ bool create_buffers(const VulkanDevice::Functions& dfn, VkDevice dev) {
   dp.poolSizeCount = 1;
   dp.pPoolSizes = &size;
   if (dfn.vkCreateDescriptorPool(dev, &dp, nullptr, &out.descriptor_pool) != VK_SUCCESS) return false;
-  VkDescriptorSetLayout layouts[kSlots] = {out.set_layout, out.set_layout, out.set_layout};
+  VkDescriptorSetLayout layouts[kSlots];
+  std::fill(std::begin(layouts), std::end(layouts), out.set_layout);
   VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
   da.descriptorPool = out.descriptor_pool;
   da.descriptorSetCount = kSlots;
@@ -374,6 +379,7 @@ bool Setup(uint32_t w, uint32_t h) {
 }
 
 uint8_t* Staging(uint32_t k) {
+  std::lock_guard<std::mutex> lock(g_slots_mutex);
   wait_slot(k);
   return out.mapped[k];
 }
@@ -381,6 +387,7 @@ uint8_t* Staging(uint32_t k) {
 void SetRamp(const uint32_t* ramp256) { std::memcpy(out.ramp, ramp256, sizeof(out.ramp)); }
 
 bool Present(uint32_t k, const OutputSettings& settings) {
+  std::lock_guard<std::mutex> lock(g_slots_mutex);
   std::memcpy(out.mapped[k] + out.pixel_bytes, out.ramp, sizeof(out.ramp));
   const VulkanDevice::Functions& dfn = out.device->functions();
   const VkDevice dev = out.device->device();

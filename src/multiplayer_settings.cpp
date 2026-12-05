@@ -1,6 +1,10 @@
 #include "multiplayer_settings.h"
 #include "default_player_names.h"
+#if defined(_WIN32)
 #include <windows.h>
+#else
+#include "atomic_file_posix.h"
+#endif
 #include <atomic>
 #include <charconv>
 #include <fstream>
@@ -88,6 +92,9 @@ static void WritePreferences(const std::filesystem::path& path, const Preference
       "\"\nshow_ping = " + (preferences.showPing ? "true\n" : "false\n") +
       "host_address = \""+preferences.hostAddress+"\"\n" +
       "local_name = \"" + preferences.localName + "\"\n";
+#if !defined(_WIN32)
+  files::WriteStaged(path, bytes, replace, "Save multiplayer settings");
+#else
   static std::atomic<unsigned> sequence{};
   std::filesystem::path staging;
   HANDLE file = INVALID_HANDLE_VALUE;
@@ -111,6 +118,7 @@ static void WritePreferences(const std::filesystem::path& path, const Preference
     DeleteFileW(staging.c_str());
     throw std::system_error(int(error), std::system_category(), "Save multiplayer settings");
   }
+#endif
 }
 void SavePreferences(const std::filesystem::path& path, const Preferences& preferences) {
   WritePreferences(path, preferences, true);

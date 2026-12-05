@@ -1,12 +1,13 @@
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include "socket_compat.h"
+#if defined(_WIN32)
 #include <iphlpapi.h>
+#else
+#include "win32_compat.h"
+#include <ifaddrs.h>
+#include <net/if.h>
+#endif
+#include <algorithm>
+#include <array>
 #include "lan_discovery.h"
 #include <chrono>
 #include <cctype>
@@ -20,10 +21,30 @@ struct Winsock {Winsock(){WSADATA d{};if(WSAStartup(MAKEWORD(2,2),&d))throw std:
 bool ParseIPv4(std::string_view text,uint32_t& value){std::string copy(text);return inet_pton(AF_INET,copy.c_str(),&value)==1;}
 std::string Format(uint32_t value){char text[INET_ADDRSTRLEN]{};inet_ntop(AF_INET,&value,text,sizeof(text));return text;}
 bool RealAddress(uint32_t value){uint32_t h=ntohl(value);return h>>24!=127&&h>>16!=0xA9FE&&h>>24!=0&&h>>24<224;}
+#if defined(_WIN32)
 std::string Narrow(const wchar_t* value){if(!value)return {};int n=WideCharToMultiByte(CP_UTF8,0,value,-1,nullptr,0,nullptr,nullptr);if(n<=1)return {};std::string text(size_t(n),0);WideCharToMultiByte(CP_UTF8,0,value,-1,text.data(),n,nullptr,nullptr);text.pop_back();return text;}
+#endif
 bool HostOnly(std::string label){std::transform(label.begin(),label.end(),label.begin(),[](unsigned char c){return char(std::tolower(c));});for(auto n:{"virtualbox","vmware","hyper-v","wsl","host-only"})if(label.find(n)!=std::string::npos)return true;return false;}
 struct Socket {SOCKET value=INVALID_SOCKET;Socket()=default;Socket(const Socket&)=delete;~Socket(){if(value!=INVALID_SOCKET)closesocket(value);}};
 }
+#if !defined(_WIN32)
+// Linux: the same filter over getifaddrs (up, not loopback, not host-only,
+// a real IPv4 address with its netmask and broadcast).
+std::vector<NetworkInterface> LocalInterfaces() {
+  ifaddrs* list=nullptr;if(getifaddrs(&list))return {};std::vector<NetworkInterface> interfaces;
+  for(auto* a=list;a;a=a->ifa_next) {
+    if(!a->ifa_addr||a->ifa_addr->sa_family!=AF_INET||!a->ifa_netmask)continue;
+    if(!(a->ifa_flags&IFF_UP)||(a->ifa_flags&IFF_LOOPBACK))continue;
+    std::string label=a->ifa_name?a->ifa_name:"";if(HostOnly(label)||label.rfind("docker",0)==0||label.rfind("veth",0)==0||label.rfind("virbr",0)==0)continue;
+    uint32_t address=reinterpret_cast<sockaddr_in*>(a->ifa_addr)->sin_addr.s_addr;if(!RealAddress(address))continue;
+    const uint32_t mask=ntohl(reinterpret_cast<sockaddr_in*>(a->ifa_netmask)->sin_addr.s_addr);
+    int prefix=0;for(uint32_t m=mask;m&0x80000000u;m<<=1)++prefix;if(prefix==0)continue;
+    uint32_t broadcast=prefix>=31?0:htonl(ntohl(address)|~mask);
+    if(std::none_of(interfaces.begin(),interfaces.end(),[&](const auto& n){return n.address==address;}))interfaces.push_back({address,broadcast,label});
+  }
+  freeifaddrs(list);return interfaces;
+}
+#else
 std::vector<NetworkInterface> LocalInterfaces() {
   ULONG size=16384;std::vector<uint8_t> buffer(size);ULONG result;
   for(int i=0;;++i){result=GetAdaptersAddresses(AF_INET,GAA_FLAG_SKIP_ANYCAST|GAA_FLAG_SKIP_MULTICAST|GAA_FLAG_SKIP_DNS_SERVER,nullptr,reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data()),&size);if(result!=ERROR_BUFFER_OVERFLOW||i==2)break;buffer.resize(size);}
@@ -39,6 +60,7 @@ std::vector<NetworkInterface> LocalInterfaces() {
   }
   return interfaces;
 }
+#endif
 std::vector<DiscoveryRoute> BuildDiscoveryRoutes(std::string_view sourceOverride,std::string_view hostOverride) {
   Winsock winsock;auto interfaces=LocalInterfaces();uint32_t source=0,target=0;
   if(!sourceOverride.empty()&&!ParseIPv4(sourceOverride,source))throw std::invalid_argument("Invalid local LAN address");
@@ -77,9 +99,9 @@ std::vector<Match> DiscoverRoutes(std::span<const DiscoveryRoute> routes,size_t 
       for(auto& e:endpoints){sockaddr_in target{};target.sin_family=AF_INET;target.sin_port=htons(3076);target.sin_addr.s_addr=e.route.destination;sendto(e.socket->value,reinterpret_cast<const char*>(query),sizeof(query),0,reinterpret_cast<sockaddr*>(&target),sizeof(target));}
       ++sends;nextSend=start+std::chrono::milliseconds(sends*250);
     }
-    fd_set ready;FD_ZERO(&ready);for(auto& e:endpoints)FD_SET(e.socket->value,&ready);timeval timeout{0,50000};if(select(0,&ready,nullptr,nullptr,&timeout)<=0)continue;
+    fd_set ready;FD_ZERO(&ready);int highest=0;for(auto& e:endpoints){FD_SET(e.socket->value,&ready);highest=std::max(highest,int(e.socket->value));}timeval timeout{0,50000};if(select(OutrunSelectWidth(highest),&ready,nullptr,nullptr,&timeout)<=0)continue;
     for(auto& e:endpoints)if(FD_ISSET(e.socket->value,&ready))for(int i=0;i<32;++i) {
-      std::array<uint8_t,256> packet{};sockaddr_in sender{};int size=sizeof(sender);int n=recvfrom(e.socket->value,reinterpret_cast<char*>(packet.data()),int(packet.size()),0,reinterpret_cast<sockaddr*>(&sender),&size);
+      std::array<uint8_t,256> packet{};sockaddr_in sender{};socklen_t size=sizeof(sender);int n=recvfrom(e.socket->value,reinterpret_cast<char*>(packet.data()),int(packet.size()),0,reinterpret_cast<sockaddr*>(&sender),&size);
       if(n<=0)break;if(sender.sin_family!=AF_INET||sender.sin_port!=htons(3076))continue;
       if(!e.route.broadcast&&sender.sin_addr.s_addr!=e.route.destination)continue;
       if(std::any_of(routes.begin(),routes.end(),[&](const auto& r){return sender.sin_addr.s_addr==r.source;}))continue;

@@ -3,6 +3,7 @@
 #include "frontend_patch.h"
 #include "pc_menu_patch.h"
 #include "pc_settings_store.h"
+#include "graphics_api.h"
 #include "multiplayer_menu_patch.h"
 #include "menu_pointer.h"
 #include "restart_prompt.h"
@@ -101,6 +102,10 @@ void Preview(size_t index, uint32_t value) {
     constexpr unsigned samples[] = {1, 2, 4, 8};
     rex::cvar::SetFlagByName("gpu_native_msaa", std::to_string(samples[std::min(value, 3u)]));
     return;
+  } else if (index == 14) {  // Frame Smoothing (experimental): the renderer picks it up next frame
+    constexpr const char* values[] = {"0", "1", "2", "4"};
+    rex::cvar::SetFlagByName("outrun_frame_smoothing", values[std::min(value, 3u)]);
+    return;
   } else if (index == 13) {  // HUD: the renderer makes the HUD's textures again
     rex::cvar::SetFlagByName("outrun_hud", std::to_string(std::min(value, 3u)));
     return;
@@ -144,9 +149,9 @@ void Preview(size_t index, uint32_t value) {
 }
 }
 // The committed PC settings, for the player log's startup header.
-std::array<unsigned, 14> CurrentSettings() {
+std::array<unsigned, 15> CurrentSettings() {
   std::lock_guard lock(mutex);
-  std::array<unsigned, 14> v{};
+  std::array<unsigned, 15> v{};
   for (size_t i = 0; i < v.size(); ++i) v[i] = session.Read(i);
   return v;
 }
@@ -156,8 +161,18 @@ void LoadPrototypeSettings(const std::filesystem::path& configPath) {
   if (!REXCVAR_GET(pc_settings_prototype)) return;
   settingsPath = configPath.parent_path()/"pc-settings.toml";
   try {
+    const std::string configuredApi = rex::cvar::GetFlagByName("gpu");  // outrun.toml
     if (const auto saved = LoadSettings(settingsPath)) {
       rex::cvar::LoadConfig(settingsPath);
+      // 0.9.0 and older wrote gpu on every Accept, so a "d3d12" there is
+      // usually the old default rather than a pick: keep outrun.toml's value
+      // (normally "auto": Vulkan under Wine/Proton, graphics_api.h). "vulkan"
+      // was never a default, so it stays.
+      if (SavedGraphicsApi(settingsPath) == SavedApi::Legacy && rex::cvar::GetFlagByName("gpu") == "d3d12") {
+        rex::cvar::SetFlagByName("gpu", configuredApi);
+        REXLOG_INFO("PC settings: Graphics API from an older settings file treated as not picked (gpu = {})",
+                    configuredApi);
+      }
       // Older files tied window size to render scale; preserve that size.
       rex::cvar::SetFlagByName("outrun_window_resolution",std::to_string((*saved)[3]));
     }
@@ -239,7 +254,12 @@ void InitializePrototype(rex::Runtime* value, rex::ui::Window* target) {
   initial[11] = NearestChoice(kContrast, colour("color_contrast", 1.0));
   initial[12] = NearestChoice(kBlackLevel, colour("color_black_level", 0.0));
   initial[13] = unsigned(std::clamp(std::atoi(rex::cvar::GetFlagByName("outrun_hud").c_str()), 0, 3));
-  session = SettingsSession(initial);
+  {
+    constexpr unsigned rows[] = {0, 1, 2, 2, 3};
+    initial[14] = rows[std::clamp(std::atoi(rex::cvar::GetFlagByName("outrun_frame_smoothing").c_str()), 0, 4)];
+  }
+  // The gpu line is saved only once the player picks the API (graphics_api.h).
+  session = SettingsSession(initial, outrun::graphics_api::g_choice.chosen);
   rex::cvar::SetFlagByName("outrun_live_resolution", "true");
   Preview(3, initial[3]);
   Preview(4, initial[4]);
@@ -441,7 +461,7 @@ REX_HOOK_RAW(sub_82193418) {
       }
       if (id >= kFirstSetting && id < kFirstSetting+SettingsValues{}.size()) {
         const auto index = id-kFirstSetting;
-        constexpr uint32_t limits[] = {1, 2, 1, 3, 2, 1, 1, 1, 4, 3, 2, 2, 2, 3};
+        constexpr uint32_t limits[] = {1, 2, 1, 3, 2, 1, 1, 1, 4, 3, 2, 2, 2, 3, 3};
         const auto value = std::min(REX_LOAD_U32(args+4), limits[index]);
         const auto commit = REX_LOAD_U32(args+8) != 0;
         Preview(index, value);

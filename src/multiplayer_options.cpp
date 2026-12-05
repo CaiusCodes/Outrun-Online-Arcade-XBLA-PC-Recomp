@@ -1,13 +1,8 @@
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
+#include "socket_compat.h"
+#include "win32_compat.h"
+#if defined(_WIN32)
 #include <Xinput.h>
+#endif
 #include "generated/default/outrun_init.h"
 #include "multiplayer_options.h"
 #include "multiplayer_menu_patch.h"

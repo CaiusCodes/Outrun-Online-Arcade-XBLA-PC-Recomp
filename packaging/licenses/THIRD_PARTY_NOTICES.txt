@@ -1,4 +1,4 @@
-OutRun Online Arcade PC — 0.9.0
+OutRun Online Arcade PC — 0.9.1
 
 ReXGlue runtime and Xenos plugin: BSD 3-Clause; includes Xenia-derived code.
 See LICENSE-ReXGlue.txt. https://github.com/rexglue/rexglue-sdk
@@ -16,6 +16,10 @@ The original extractor notice is retained in LICENSE-Extract-STFS.txt.
 Portable importer staging/journal design is adapted from project-owned Boom
 Boom Rocket launcher code. OutRun's artwork/icon are project-owned procedural
 designs; no Boom Boom Rocket branding or extracted artwork is bundled.
+darkuni/outrun-arcade-recomp (pointer-only function list, song-title callout
+hold, Single Player confirm sound, crash report, XMA start latency idea): MIT;
+see LICENSE-darkuni-outrun-arcade-recomp.txt.
+https://github.com/darkuni/outrun-arcade-recomp
 libmspack LZX decompressor: LGPL 2.1; see LICENSE-libmspack-LGPL-2.1.txt.
 Source: https://github.com/kyz/libmspack (thirdparty/libmspack in the SDK).
 Microsoft .NET Framework 4.8 and Windows shortcut services are supplied by

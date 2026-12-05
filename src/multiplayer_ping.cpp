@@ -1,10 +1,5 @@
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <winsock2.h>
+#include "socket_compat.h"
+#include <chrono>
 #include "multiplayer_ping.h"
 #include <algorithm>
 #include <array>
@@ -32,9 +27,9 @@ std::optional<double> ProbePing(uint32_t localAddress,uint32_t peerAddress) {
   if (sendto(s,query,sizeof(query),0,reinterpret_cast<sockaddr*>(&target),sizeof(target))!=sizeof(query)) return {};
   fd_set read; FD_ZERO(&read); FD_SET(s,&read);
   timeval timeout{0,200000};
-  if (select(0,&read,nullptr,nullptr,&timeout)<=0) return {};
+  if (select(OutrunSelectWidth(int(s)),&read,nullptr,nullptr,&timeout)<=0) return {};
   std::array<uint8_t,65507> bytes{};
-  sockaddr_in source{}; int length=sizeof(source);
+  sockaddr_in source{}; socklen_t length=sizeof(source);
   const int received=recvfrom(s,reinterpret_cast<char*>(bytes.data()),int(bytes.size()),0,
       reinterpret_cast<sockaddr*>(&source),&length);
   const auto finish=std::chrono::steady_clock::now();

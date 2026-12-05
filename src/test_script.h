@@ -25,6 +25,7 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -33,7 +34,12 @@
 #include "menu_pointer.h"
 
 REXCVAR_DECLARE(std::string, outrun_test_script);
+REXCVAR_DECLARE(std::string, outrun_test_input_file);
 REXCVAR_DECLARE(std::string, outrun_test_route);
+REXCVAR_DECLARE(bool, outrun_test_script_steps);
+// The game's 60 Hz steps since boot (native_gpu.cpp): with outrun_test_script_steps the script's
+// times are game time (steps / 60), so a run's inputs land on the same steps every time.
+extern std::atomic<uint64_t> g_game_steps;
 
 // From the countdown hold (native_gpu.cpp): checkpoints passed (-1 until the
 // countdown is found) and game seconds since the last one (or since it was found).
@@ -70,20 +76,84 @@ inline std::vector<Step> Parse(const std::string& text) {
   return steps;
 }
 
+// Test screenshot of the presenter's output, "shot=<name>": set by
+// test_capture.cpp (the game only, so the unit tests need not link it).
+inline void (*shotHandler)(const std::string& name) = nullptr;
+// "open=<box>" (open=updates: Help & Options > Check for Updates' box), for the
+// update tests: set by update_prompt.cpp.
+inline void (*openHandler)(const std::string& name) = nullptr;
+
+// outrun_test_input_file: new lines appended to the file become steps timed
+// from when they are read (checked every 100 ms), for scripts driven live
+// over SSH. Returns the steps added since the last call.
+inline void ReadLiveFile(const std::string& path, double now, std::vector<Step>& steps, std::vector<bool>& moved) {
+  static std::chrono::steady_clock::time_point last{};
+  static long offset = 0;
+  static std::string partial;
+  const auto t = std::chrono::steady_clock::now();
+  if (t - last < std::chrono::milliseconds(100)) return;
+  last = t;
+  FILE* f = std::fopen(path.c_str(), "rb");
+  if (!f) return;
+  if (std::fseek(f, 0, SEEK_END) == 0 && std::ftell(f) < offset) offset = 0;  // truncated: start again
+  std::fseek(f, offset, SEEK_SET);
+  char buffer[4096];
+  size_t n;
+  while ((n = std::fread(buffer, 1, sizeof(buffer), f)) > 0) {
+    offset += long(n);
+    partial.append(buffer, n);
+  }
+  std::fclose(f);
+  size_t eol;
+  while ((eol = partial.find('\n')) != std::string::npos) {
+    std::string line = partial.substr(0, eol);
+    partial.erase(0, eol + 1);
+    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+    if (line.empty()) continue;
+    for (Step s : Parse(line)) {
+      s.at += now;
+      if (s.until < 1e29) s.until += now;
+      steps.push_back(s);
+      moved.push_back(false);
+    }
+  }
+}
+
 // Fills `state` from the script; false when no script is set.
 inline bool Read(rex::input::X_INPUT_STATE* state) {
   static const std::string text = REXCVAR_GET(outrun_test_script);
-  if (text.empty() || !state) return false;
-  static const std::vector<Step> steps = Parse(text);
+  static const std::string live = REXCVAR_GET(outrun_test_input_file);
+  if ((text.empty() && live.empty()) || !state) return false;
+  static std::vector<Step> steps = Parse(text);
   static std::vector<bool> moved(steps.size());
   static const auto start = std::chrono::steady_clock::now();
   static uint32_t packet = 0;
-  const double now = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  static const bool by_steps = REXCVAR_GET(outrun_test_script_steps);
+  static const uint64_t step0 = g_game_steps.load(std::memory_order_relaxed);
+  const double now = by_steps ? double(g_game_steps.load(std::memory_order_relaxed) - step0) / 60.0
+                              : std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+  if (!live.empty()) ReadLiveFile(live, now, steps, moved);
   *state = {};
   state->packet_number = ++packet;
   uint16_t buttons = 0;
   for (size_t i = 0; i < steps.size(); ++i) {
     const Step& s = steps[i];
+    if (s.button.rfind("shot=", 0) == 0) {
+      if (!moved[i] && now >= s.at) { moved[i] = true; if (shotHandler) shotHandler(s.button.substr(5)); }
+      continue;
+    }
+    if (s.button.rfind("open=", 0) == 0) {
+      if (!moved[i] && now >= s.at) { moved[i] = true; if (openHandler) openHandler(s.button.substr(5)); }
+      continue;
+    }
+    if (s.button.rfind("cvar=", 0) == 0) {  // cvar=name=value, mid-run
+      if (!moved[i] && now >= s.at) {
+        moved[i] = true;
+        const size_t eq = s.button.find('=', 5);
+        if (eq != std::string::npos) rex::cvar::SetFlagByName(s.button.substr(5, eq - 5), s.button.substr(eq + 1));
+      }
+      continue;
+    }
     if (s.button == "mark") {
       if (!moved[i] && now >= s.at) { moved[i] = true; markRequested = true; }
       continue;

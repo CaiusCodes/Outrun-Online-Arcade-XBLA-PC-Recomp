@@ -184,6 +184,30 @@ int main() {
   driving.OnLostFocus(focus);driving.OnGotFocus(focus);outrun::keyboard::menuActive=false;
   MouseEvent raceWheel(nullptr,MouseEvent::Button::kNone,0,0,0,-120);
   driving.OnMouseWheel(raceWheel);if(raceWheel.is_handled() || !outrun::pointer::wheel.empty())return 29;
+  namespace sk=outrun::steam_keys;
+  sk::enabled=true;struct { uint16_t buttons=0; uint8_t left_trigger=0, right_trigger=0; } pad;
+  // Title left click with a pad connected: dropped with a pad press, Start without one.
+  {
+    OutrunKeyboardInput titleClick;titleClick.OnGotFocus(focus);
+    outrun::keyboard::menuActive=false;outrun::pointer::titleActive=true;outrun::pointer::controllerConnected=true;
+    auto now=[]{return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();};
+    pad.buttons=0;pad.left_trigger=pad.right_trigger=0;sk::padPresses.Clear();sk::padPresses.Polled(0,pad.buttons,pad.left_trigger,pad.right_trigger,now());
+    pad.right_trigger=255;sk::padPresses.Polled(0,pad.buttons,pad.left_trigger,pad.right_trigger,now());
+    MouseEvent click(nullptr,MouseEvent::Button::kLeft,0,0,0,0);
+    titleClick.OnMouseDown(click);
+    titleClick.GetState(0,&state);if(uint16_t(state.gamepad.buttons)&X_INPUT_GAMEPAD_START)return 38;
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    titleClick.GetState(0,&state);if(uint16_t(state.gamepad.buttons)&X_INPUT_GAMEPAD_START)return 39;
+    sk::padPresses.Clear();
+    MouseEvent real(nullptr,MouseEvent::Button::kLeft,0,0,0,0);
+    titleClick.OnMouseDown(real);
+    std::this_thread::sleep_for(std::chrono::milliseconds(80));
+    titleClick.GetState(0,&state);if(!(uint16_t(state.gamepad.buttons)&X_INPUT_GAMEPAD_START))return 40;
+    outrun::pointer::titleActive=false;outrun::pointer::controllerConnected=false;
+  }
+  if(sk::dropped.load()!=1)return 41;
+  sk::enabled=false;
+  std::cout<<"PASS: a title click sent with a pad press is dropped; a real click still starts\n";
   std::cout<<"PASS: W+A/D repeated presses preserve throttle, no brake/gear buttons; menu wheel, partial detents, focus reset and race forwarding\n";
   std::cout << "PASS: contextual menu A/B, race/title Start, held transitions,\n"
                "repeat suppression, short taps, overlapping keys and focus reset\n";

@@ -1,6 +1,7 @@
 #include "generated/default/outrun_init.h"
 #include "audio_voice_properties.h"
 #include "audio_diagnostics.h"
+#include "audio_hold_rules.h"
 #include <rex/hook.h>
 #include <rex/cvar.h>
 #include <rex/logging.h>
@@ -16,6 +17,8 @@ thread_local std::array<Previous,512> previous{};
 std::atomic<unsigned> records{0};
 }
 REX_HOOK_RAW(sub_82475578){
+  // A voice's first property call since its last Stop is its start (voice_keep_confirm.cpp).
+  outrun::audio::RecordVoiceProperty(ctx.r3.u32);
   const auto caller=uint32_t(ctx.lr);
   if(REXCVAR_GET(outrun_audio_property_trace) && outrun::diagnostics::AudioTraceRecording() &&
      (caller==0x8211822C || caller==0x821182DC)){

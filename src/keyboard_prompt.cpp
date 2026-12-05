@@ -42,14 +42,10 @@
 #include <thread>
 #include <utility>
 // After the SDK's input header: Xinput.h's macros reuse its enum names.
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include "win32_compat.h"
+#if defined(_WIN32)
 #include <Xinput.h>
+#endif
 
 using rex::X_RESULT;  // the X_ERROR_ macros name it unqualified
 

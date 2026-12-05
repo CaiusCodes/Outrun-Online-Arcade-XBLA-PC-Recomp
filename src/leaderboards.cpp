@@ -4,7 +4,7 @@
 #include <rex/logging.h>
 #include <rex/system/kernel_state.h>
 #include <rex/system/xenumerator.h>
-#include <windows.h>
+#include "win32_compat.h"
 #include <stdexcept>
 #include <mutex>
 #include <set>

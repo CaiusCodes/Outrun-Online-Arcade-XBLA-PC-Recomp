@@ -30,6 +30,7 @@
 #include <memory>
 #include <string>
 // After the SDK's input header: Xinput.h's macros reuse its enum names.
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -38,6 +39,16 @@
 #endif
 #include <windows.h>
 #include <Xinput.h>
+#else
+#include "win32_compat.h"
+#include <csignal>
+#include <cstdlib>
+#include <fstream>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <vector>
+extern char** environ;
+#endif
 
 namespace outrun::restart_prompt {
 namespace {
@@ -46,6 +57,49 @@ std::atomic<bool> pending{false};
 std::atomic<bool> restart{false};
 constexpr wchar_t kWaitVariable[] = L"OUTRUN_RESTART_WAIT_PID";
 
+#if !defined(_WIN32)
+// Linux: the same relaunch with posix_spawn (this executable, the same
+// arguments from /proc/self/cmdline, the game folder as working directory).
+constexpr char kWaitVariableA[] = "OUTRUN_RESTART_WAIT_PID";
+bool Relaunch() {
+  std::error_code ec;
+  const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+  if (ec) return false;
+  std::vector<std::string> args;
+  {
+    std::ifstream in("/proc/self/cmdline", std::ios::binary);
+    std::string arg;
+    while (std::getline(in, arg, char(0))) args.push_back(arg);
+  }
+  if (args.empty()) args.push_back(exe.string());
+  std::vector<char*> argv;
+  for (auto& a : args) argv.push_back(a.data());
+  argv.push_back(nullptr);
+  setenv(kWaitVariableA, std::to_string(getpid()).c_str(), 1);
+  const auto folder = exe.parent_path();
+  const auto old = std::filesystem::current_path(ec);
+  std::filesystem::current_path(folder, ec);
+  pid_t child = 0;
+  const int error = posix_spawn(&child, exe.c_str(), nullptr, nullptr, argv.data(), environ);
+  if (!old.empty()) std::filesystem::current_path(old, ec);
+  unsetenv(kWaitVariableA);
+  if (error == 0) {
+    REXLOG_INFO("Restart prompt: started the game again (pid {})", child);
+    return true;
+  }
+  REXLOG_ERROR("Restart prompt: could not start the game again (error {})", error);
+  return false;
+}
+
+[[maybe_unused]] const bool waitedForPrevious = [] {
+  const char* text = std::getenv(kWaitVariableA);
+  if (!text) return false;
+  const pid_t previous = pid_t(std::strtol(text, nullptr, 10));
+  unsetenv(kWaitVariableA);
+  for (int i = 0; previous > 0 && i < 400 && kill(previous, 0) == 0; ++i) Sleep(50);
+  return true;
+}();
+#else
 bool Relaunch() {
   std::wstring exe(32768, L'\0');
   exe.resize(GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size())));
@@ -87,6 +141,7 @@ bool Relaunch() {
   }
   return true;
 }();
+#endif
 
 constexpr const char* kRows[] = {"Restart Now", "Later"};
 constexpr float kPanelW = 660, kPanelH = 270, kRowH = 56, kRowGap = 14;

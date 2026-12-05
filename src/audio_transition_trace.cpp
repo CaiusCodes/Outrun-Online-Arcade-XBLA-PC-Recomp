@@ -4,7 +4,7 @@
 #include "audio_engine_attack.h"
 #include <rex/cvar.h>
 #include <rex/logging.h>
-#include <windows.h>
+#include "win32_compat.h"
 REXCVAR_DEFINE_BOOL(outrun_audio_engine_attack,false,"OutRun",
                    "Test:80ms engine loop startup envelope, full volume thereafter")
     .lifecycle(rex::cvar::Lifecycle::kInitOnly);

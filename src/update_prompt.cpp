@@ -11,6 +11,12 @@
 // Options opened from the pause menu) the player is asked to quit to the main
 // menu first.
 //
+// Linux: the same check (curl), and Update starts the release's launcher script,
+// "OutRun Online Arcade.sh --update" (one folder up from this executable), which
+// downloads and checks the Linux tarball, replaces the program files
+// (resources/outrun_update.py) and starts the game again with the same options.
+// The Setup card has no Linux counterpart: it says how to import again.
+//
 // The box is drawn like the restart prompt (restart_prompt.cpp): the game's
 // option popup frame, capsule rows with the orange highlight, heavy italic
 // lettering and the footer's key caps or pad buttons. While it shows, the
@@ -40,7 +46,12 @@
 #include <vector>
 // After the SDK's headers: Xinput.h's macros reuse its input enum names.
 #include "outrun_update.h"
+#if defined(_WIN32)
 #include <Xinput.h>
+#else
+#include "win32_compat.h"
+#include <fstream>
+#endif
 
 #ifndef OUTRUN_VERSION_TEXT
 #define OUTRUN_VERSION_TEXT "0.0.0"
@@ -95,6 +106,60 @@ void StartCheck() {
   }).detach();
 }
 
+#if !defined(_WIN32)
+// Linux: "OutRun Online Arcade.sh --update" beside the resources folder this
+// executable lives in, with this run's own options (Steam's launch options), so
+// the game starts again with them. It inherits OUTRUN_UPDATE_API, and
+// OUTRUN_RESTART_WAIT_PID makes the restarted game wait for this one to end
+// (restart_prompt.cpp). It stays in the game's process tree, so Steam still
+// counts the game as running. Setup (--manage) is Windows-only.
+bool StartLauncher(const wchar_t* argument, std::string& error) {
+  if (std::wstring(argument) != L"--update") {
+    error = "Setup is part of the Windows version only. To import the game files again, start "
+            "\"OutRun Online Arcade.sh\" --setup";
+    return false;
+  }
+  if (const char* rl = std::getenv("RECOMPLAUNCHER"); rl && *rl && std::string(rl) != "0") {
+    error = "RecompLauncher keeps OutRun Online Arcade up to date: check for updates there";
+    return false;
+  }
+  std::error_code ec;
+  const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+  const auto root = exe.parent_path().parent_path();
+  const auto script = root / "OutRun Online Arcade.sh";
+  if (ec || !std::filesystem::is_regular_file(script, ec)) {
+    error = "OutRun Online Arcade.sh was not found beside the resources folder";
+    return false;
+  }
+  if (!std::filesystem::is_regular_file(exe.parent_path() / "outrun_update.py", ec)) {
+    error = "resources/outrun_update.py is missing: download the new release and extract it over this folder";
+    return false;
+  }
+  std::vector<std::string> args = {script.string(), "--update"};
+  {
+    std::ifstream in("/proc/self/cmdline", std::ios::binary);
+    std::string arg;
+    for (bool first = true; std::getline(in, arg, char(0)); first = false)
+      if (!first) args.push_back(arg);
+  }
+  std::vector<char*> argv;
+  for (auto& a : args) argv.push_back(a.data());
+  argv.push_back(nullptr);
+  setenv("OUTRUN_RESTART_WAIT_PID", std::to_string(getpid()).c_str(), 1);
+  const auto old = std::filesystem::current_path(ec);
+  std::filesystem::current_path(root, ec);
+  pid_t child = 0;
+  const int failed = posix_spawn(&child, script.c_str(), nullptr, nullptr, argv.data(), environ);
+  if (!old.empty()) std::filesystem::current_path(old, ec);
+  unsetenv("OUTRUN_RESTART_WAIT_PID");
+  if (failed) {
+    error = "OutRun Online Arcade.sh could not be started (error " + std::to_string(failed) + ")";
+    return false;
+  }
+  REXLOG_INFO("Started OutRun Online Arcade.sh --update (pid {}); closing the game", child);
+  return true;
+}
+#else
 // "OutRun Online Arcade.exe <argument>" (--update or --manage), beside the
 // resources folder this exe lives in. It inherits OUTRUN_UPDATE_API.
 bool StartLauncher(const wchar_t* argument, std::string& error) {
@@ -121,6 +186,7 @@ bool StartLauncher(const wchar_t* argument, std::string& error) {
   CloseHandle(process.hProcess);
   return true;
 }
+#endif
 
 constexpr float kPanelW = 800, kRowH = 56, kRowGap = 14, kLine = 36, kDetailLine = 30;
 
@@ -143,9 +209,19 @@ class Prompt final : public rex::ui::ImGuiDialog {
   static std::vector<const char*> Rows(Stage stage) {
     if (stage == Stage::Checking) return {};
     if (stage == Stage::Available) return {"Update", "Cancel"};
+#if defined(_WIN32)
     if (stage == Stage::Setup) return {"Open Setup", "Cancel"};
+#endif
     return {"OK"};
   }
+
+  // Linux: the Setup card only says how to import again (no setup window).
+  static constexpr bool kSetupWindow =
+#if defined(_WIN32)
+      true;
+#else
+      false;
+#endif
 
   void Close() {
     closing_ = true;
@@ -154,7 +230,7 @@ class Prompt final : public rex::ui::ImGuiDialog {
   }
 
   void Decide(int row) {
-    if ((shown_ == Stage::Available || shown_ == Stage::Setup) && row == 0) {
+    if ((shown_ == Stage::Available || (kSetupWindow && shown_ == Stage::Setup)) && row == 0) {
       const bool setup = shown_ == Stage::Setup;
       REXLOG_INFO(setup ? "Setup: open setup chosen" : "Check for Updates: update chosen");
       if (!StartLauncher(setup ? L"--manage" : L"--update", launchError_)) {
@@ -307,6 +383,11 @@ class Prompt final : public rex::ui::ImGuiDialog {
         detail = "Quit to the main menu first, then choose Check for Updates again.";
         break;
       case Stage::Setup:
+        if (!kSetupWindow) {
+          title = "Setup is part of the Windows version.";
+          detail = "To import the game files again, close the game and start \"OutRun Online Arcade.sh\" --setup.";
+          break;
+        }
         title = "Close the game and open Setup?";
         detail = fromRace.load() ? "The race in progress ends. Start the game again with Play in Setup."
                                  : "Start the game again with Play in Setup.";
@@ -421,6 +502,10 @@ std::unique_ptr<Prompt> prompt;
 
 void Initialize(rex::ui::ImGuiDrawer* drawer, rex::ui::Window* window) {
   if (drawer) prompt = std::make_unique<Prompt>(drawer, window);
+  // Test scripts: "open=updates" opens this box as the card does.
+  outrun::test_script::openHandler = [](const std::string& name) {
+    if (name == "updates") Show();
+  };
 }
 
 void Show() {
