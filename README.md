@@ -4,9 +4,9 @@
 
 <img src="docs/screenshots/title.jpg" alt="OutRun Online Arcade title screen" width="100%">
 
-A native Windows and Linux PC port of **OutRun Online Arcade**, SEGA's 2009 Xbox 360 arcade racer.
+A native Windows and Linux PC port of **OutRun Online Arcade** SEGA's 2009 Xbox 360 arcade racer.
 
-Up to 4K and **60 FPS**, an HD HUD, keyboard, mouse and controller support, and LAN multiplayer.
+Up to 4K and **60 FPS**, an HD HUD, keyboard, mouse and controller support and LAN multiplayer.
 
 ### [Download&nbsp;for&nbsp;Windows](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/releases/latest) &nbsp;·&nbsp; [Download&nbsp;for&nbsp;Linux](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/releases/latest)
 
@@ -22,17 +22,17 @@ Free and open-source.
 
 ### Graphics & Performance
 
-- **Native renderer:** Plume on Direct3D 12 or Vulkan (Vulkan on Linux), with the original Xenos renderer as a fallback
+- **Native renderer:** Plume on Direct3D 12 or Vulkan (Vulkan on Linux)
 - **Resolution:** windowed or fullscreen at 720p, 1080p, 1440p or 4K
 - **Frame rate:** 60 FPS with V-Sync and an optional FPS counter
-- **Frame Smoothing:** Off, Auto, 2x or 4x blended in-between frames for high refresh rate screens, at the game's normal speed
+- **Frame Smoothing:** Off, Auto, 2x or 4x blended in-between frames for high refresh rate screens
 - **Render Scale:** 1x, 2x or 3x
 - **Anti-aliasing and texture filtering:** up to 8x MSAA (4x by default) and up to 16x anisotropic filtering
 - **Image filters:** AMD FSR or sharpening
 - **Aspect ratio:** 16:9 or 4:3
 - **HUD:** Original, Sharp, HD (redrawn at high resolution) or Off, also from the pause menu
 - **Picture settings:** vivid colours, contrast and black level
-- **Shader cache:** shaders are prepared once on your PC, so races start smoothly
+- **Shader cache:** shaders are prepared once on your PC so races start smoothly
 
 ### Controls & Quality of Life
 
@@ -40,7 +40,6 @@ Free and open-source.
 - **Keyboard support:** play the whole game on a keyboard
 - **Mouse in every menu:** hover, click, right-click to go back, wheel to scroll and clickable prompts
 - **Button prompts:** show your keyboard keys when no controller is connected
-- **PC settings:** Settings, Graphics, Audio Options and Controls in **Help & Options**, with a restart prompt where needed
 - **High-score initials:** entered directly in the ranking table with a controller or keyboard
 - **Exit Game:** quit from the main menu
 - **Built-in updater:** **Help & Options → Check for Updates** on Windows and Linux
@@ -56,7 +55,6 @@ Free and open-source.
 ### Improvements & Fixes
 
 - **Faithful rendering:** matches the original look across all 15 stages and the endings
-- **No Xbox LIVE:** LIVE-only menus, achievements and "Connecting" panels removed, with LAN in place of LIVE matchmaking
 - **Audio fixes:** clicks, loops, engine pops, start volume and cut-off announcer lines
 - **Smooth frame pacing:** no regular hitch every few seconds
 
