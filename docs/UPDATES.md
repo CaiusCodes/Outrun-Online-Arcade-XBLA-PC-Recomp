@@ -52,8 +52,10 @@ Log: resources\logs\update.log.
   (UpdateSource). Keep them equal; an existing build folder needs `-D` for both (cached).
 - The repository was renamed on 2026-11-12 from Outrun-Arcade-Online-XBLA-PC-Recomp (GitHub redirects
   the old API URL). Copies of 0.9.0 downloaded before then look for the asset
-  `Outrun-Arcade-Online-XBLA-PC-Recomp-v<version>.zip`, so attach each later release ZIP under both
-  names (same file, same SHA-256) until those copies have updated.
+  `Outrun-Arcade-Online-XBLA-PC-Recomp-v<version>.zip`. Release v0.9.1 carries a copy under that old
+  name, so those copies can update to 0.9.1. From the next release on, only the
+  `Outrun-Online-Arcade-XBLA-PC-Recomp-v<version>` name is attached; a pre-rename 0.9.0 copy that hasn't
+  updated by then has to download the new release by hand.
 - `OUTRUN_UPDATE_API` (environment): another releases/latest URL, https or http on 127.0.0.1/localhost.
   The game passes it on to the launcher.
 - Test-only: `OUTRUN_UPDATE_TEST_FAIL_AFTER=n` makes the swap fail after n files (rollback test);
