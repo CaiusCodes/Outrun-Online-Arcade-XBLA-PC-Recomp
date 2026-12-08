@@ -16,7 +16,7 @@ The game needs an x86-64 CPU with SSE4.2 and POPCNT (Intel Core i3/i5/i7 from 20
 
 ## Graphics problems
 
-On Windows, try the other **Graphics API** (Direct3D 12 or Vulkan) in **Help & Options → Graphics**.
+On Windows the game picks the graphics API itself: Direct3D 12 on NVIDIA cards, Vulkan on others. To try the other one, close the game and set `gpu = "d3d12"` or `gpu = "vulkan"` in `resources\outrun.toml` (`gpu = "auto"` picks it automatically again). A `gpu` line in `resources\pc-settings.toml` wins over `outrun.toml` (the game saves your pick there when you accept a settings change), so change or delete that line too.
 
 If the native renderer still has problems, you can switch to the original Xenos renderer: close the game and set `gpu_native = false` in `resources\outrun.toml` on Windows or `resources/outrun.toml` on Linux. Set it back to `true` to return to the native renderer.
 

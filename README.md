@@ -25,7 +25,7 @@ Free and open-source.
 - **Native renderer:** Plume on Direct3D 12 or Vulkan (Vulkan on Linux)
 - **Resolution:** windowed or fullscreen at 720p, 1080p, 1440p or 4K
 - **Frame rate:** 60 FPS with V-Sync and an optional FPS counter
-- **Frame Smoothing:** Off, Auto, 2x or 4x blended in-between frames for high refresh rate screens
+- **FPS (experimental):** 60 (default), 90 to 240, Unlimited or Display Refresh Rate, with blended in-between frames for high refresh rate screens; the game itself still runs at 60
 - **Render Scale:** 1x, 2x or 3x
 - **Anti-aliasing and texture filtering:** up to 8x MSAA (4x by default) and up to 16x anisotropic filtering
 - **Image filters:** AMD FSR or sharpening
