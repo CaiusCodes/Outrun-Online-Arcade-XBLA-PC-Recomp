@@ -47,7 +47,7 @@ The scripts are in tools/linux. They expect the sources under `~/outrun`:
 1. SDK: `rexglue-sdk` = upstream v0.9.0 (3eb9b51) with submodules, plus OutRun's
    SDK working tree as one patch (`git diff HEAD --binary` of
    out/dependencies/rexglue-sdk, the FFmpeg submodule's diff separately) and
-   `patches/sdk-linux.patch`, then `patches/xma-start-latency.patch` and `patches/sdk-deck-freeze.patch`. `build-sdk.sh`:
+   `patches/sdk-linux.patch`, then `patches/xma-start-latency.patch` and `patches/sdk-deck-freeze.patch`, then (0.9.2) `patches/sdk-thread-start.patch`, `patches/sdk-timer-queue-linux.patch` and `patches/sdk-procmap-query.patch`. `build-sdk.sh`:
    Ninja, Release, clang-20/lld-20, `-march=x86-64-v2` (SSE4.2 + POPCNT, no AVX: runs on pre-Haswell
    CPUs, GitHub issue #4; `MARCH=x86-64-v3` for the old flags), `REXGLUE_USE_VULKAN=ON`,
    `REXGLUE_OUTRUN_SPATIAL_FILTERS=ON`, `-ffile-prefix-map`, installed to `~/outrun/sdk-install`.

@@ -1,4 +1,4 @@
-OutRun Online Arcade PC — 0.9.1
+OutRun Online Arcade PC — 0.9.2
 
 ReXGlue runtime and Xenos plugin: BSD 3-Clause; includes Xenia-derived code.
 See LICENSE-ReXGlue.txt. https://github.com/rexglue/rexglue-sdk

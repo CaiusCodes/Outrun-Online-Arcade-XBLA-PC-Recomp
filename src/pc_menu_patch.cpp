@@ -252,10 +252,15 @@ OptionsScript BuildOptionsScript(std::span<const uint8_t> original) {
   Spinner(pane, 1033, 0xFE504334, {0xFE504308, 0xFE504305, 0xFE504331, 0xFE504332});
   Spinner(pane, 1028, 0xFE50430F, {0xFE504310, 0xFE504311, 0xFE504312});
   Spinner(pane, 1026, 0xFE504307, {0xFE504308, 0xFE504309});
+  // FPS (experimental), under Show FPS: Frame Rate (60, 90, 120, 144, 165, 180, 240, Unlimited,
+  // Display Refresh Rate; live). It took the Graphics API row's place (the popup draws nine rows at
+  // most): the API stays automatic (Vulkan under Wine/Proton, graphics_api.h) unless `gpu` is set in
+  // outrun.toml or pc-settings.toml, which still load as before.
+  Spinner(pane, 1038, 0xFE504341, {0xFE504343, 0xFE504344, 0xFE504345, 0xFE504346, 0xFE504347, 0xFE504348,
+                                   0xFE504349, 0xFE50434A, 0xFE50434B});
   // The native renderer sizes its targets for the render scale at start.
   Spinner(pane, 1025, 0xFE504303, {0xFE504304, 0xFE504305, 0xFE504306});
   Spinner(pane, 1029, 0xFE504313, {0xFE504314, 0xFE504315});
-  Spinner(pane, 1031, 0xFE50431B, {0xFE50431C, 0xFE50431D});
   Array(pane, 9);
   Array(pane, 3);
   pane.insert(pane.end(), {0x27, 0, 9, 0x17});  // global 9 = pane; call frame
@@ -271,11 +276,9 @@ OptionsScript BuildOptionsScript(std::span<const uint8_t> original) {
   Spinner(picture, 1036, 0xFE50433A, {0xFE504339, 0xFE50433B, 0xFE50433C});
   // HUD: Original, Sharp, HD, Off (live: the renderer makes the HUD's textures again).
   Spinner(picture, 1037, 0xFE50433D, {0xFE50433E, 0xFE50433F, 0xFE504340, 0xFE504308});
-  // The same HUD row after the in-race Settings' three (pause menu), live too, then Frame
-  // Smoothing (experimental: Off, Auto, 2x, 4x; live; the main menu's popups are full at nine rows).
+  // The same HUD row after the in-race Settings' three (pause menu), live too.
   std::vector<uint8_t> pauseRows;
   Spinner(pauseRows, 1037, 0xFE50433D, {0xFE50433E, 0xFE50433F, 0xFE504340, 0xFE504308});
-  Spinner(pauseRows, 1038, 0xFE504341, {0xFE504308, 0xFE504342, 0xFE504305, 0xFE504331});
   // On A with Check for Updates chosen: native 64 (the setter, as the row
   // editor calls it: id, value, commit) with the port's own id, which
   // pc_menu.cpp answers by opening the update box (update_prompt.cpp); then on
@@ -330,7 +333,7 @@ OptionsScript BuildOptionsScript(std::span<const uint8_t> original) {
   {
     const auto at = relocation.Map(kPauseSettingsRows);
     if (b[at] != 0x22 || Read(b, at+3) != 3) throw std::logic_error("In-race Settings rows moved");
-    Write(b, at+3, 5);
+    Write(b, at+3, 4);
   }
   // The block's call into the shared row editor, and its way out.
   const auto blockAt = relocation.Map(kCardDispatch, true);

@@ -301,11 +301,17 @@ void OnFile(const std::string& path) {
 void OnSaveFile(const std::string& path, uint32_t access, uint32_t status) {
   const bool write = (access & 0x40000006u) != 0;  // GENERIC_WRITE, FILE_WRITE_DATA or FILE_APPEND_DATA
   std::lock_guard lock(g_mutex);
+  static bool seen = false;  // the save was opened earlier this session
   if (status == 0) {
     if (write) ++g_saves_written;
+    seen = true;
     REXLOG_INFO("Save: {} ({})", write ? "writing" : "reading", WhereLocked());
   } else if (!write && (status == 0xC0000034u || status == 0xC000000Fu || status == 0xC000003Au)) {
-    REXLOG_INFO("Save: none yet (a new save will be made)");
+    // After a race the game recreates its save package (XamContentCreate deletes the old one)
+    // and writes the whole save again, so a missing save then is normal too. Checked in the
+    // overnight audit: the save on disk changes after the ranking screen.
+    if (seen) REXLOG_INFO("Save: being remade by the game ({})", WhereLocked());
+    else REXLOG_INFO("Save: none yet (a new save will be made)");
   } else {
     ++g_save_failures;
     REXLOG_WARN("Save: {} failed, status {:08X} ({})", write ? "writing" : "reading", status, WhereLocked());
@@ -617,14 +623,14 @@ std::string CpuDescription() {
 constexpr const char* kRowNames[15] = {"Display Mode", "Render Scale", "Show FPS", "Window Resolution", "Image Filter",
                                        "Aspect Ratio", "Renderer", "Graphics API", "Texture Filtering",
                                        "Anti-aliasing", "Vivid Colors", "Contrast", "Black Level", "HUD",
-                                       "Frame Smoothing"};
+                                       "FPS (experimental)"};
 std::string RowValue(size_t row, unsigned v) {
   static const std::vector<std::vector<const char*>> kValues = {
       {"Windowed", "Fullscreen"}, {"1x", "2x", "3x"}, {"Off", "On"},
       {"1280x720", "1920x1080", "2560x1440", "3840x2160"}, {"Standard", "Sharpen", "FSR"}, {"16:9", "4:3"},
       {"Plume", "Classic"}, {"Direct3D 12", "Vulkan"}, {"Off", "2x", "4x", "8x", "16x"}, {"Off", "2x", "4x", "8x"},
       {"Off", "Low", "High"}, {"Low", "Normal", "High"}, {"Normal", "Deeper", "Deepest"}, {"Original", "Sharp", "HD", "Off"},
-      {"Off", "Auto", "2x", "4x"}};
+      {"60", "90", "120", "144", "165", "180", "240", "Unlimited", "Display Refresh Rate"}};
   if (row < kValues.size() && v < kValues[row].size()) return kValues[row][v];
   return std::to_string(v);
 }

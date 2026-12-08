@@ -44,7 +44,7 @@ namespace Outrun.Setup {
             status.Location=new Point(32,360); status.Size=new Size(348,22); status.ForeColor=Muted; status.Font=new Font("Segoe UI",9); status.Text="Ready to install."; content.Controls.Add(status);
             percent.Location=new Point(383,360); percent.Size=new Size(125,22); percent.TextAlign=ContentAlignment.TopRight; percent.Font=new Font("Segoe UI",9,FontStyle.Bold); content.Controls.Add(percent);
             install.Text="Install"; install.Location=new Point(312,402); install.Size=new Size(196,44); StyleButton(install,true); content.Controls.Add(install);
-            AddLabel("Version 0.9.1",32,404,235,42,9,FontStyle.Regular,Muted);
+            AddLabel("Version 0.9.2",32,404,235,42,9,FontStyle.Regular,Muted);
             install.Click+=BeginInstall;
             FormClosing+=(s,e)=>{if(busy)e.Cancel=true;};
             AcceptButton=install;

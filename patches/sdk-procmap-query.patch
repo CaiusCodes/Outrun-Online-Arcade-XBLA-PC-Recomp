@@ -1,0 +1,86 @@
+diff --git a/src/core/memory_posix.cpp b/src/core/memory_posix.cpp
+index fce701e..4ab0356 100644
+--- a/src/core/memory_posix.cpp
++++ b/src/core/memory_posix.cpp
+@@ -112,6 +112,11 @@ bool IsWritableExecutableMemorySupported() {
+ 
+ // TODO(tomc): this needs to go somewhere else. we should utilize the platform namespace more.
+ #if REX_PLATFORM_LINUX
++#include <sys/ioctl.h>
++
++#include <cstdint>
++#include <mutex>
++
+ namespace {
+ 
+ struct LinuxMapEntry {
+@@ -134,9 +139,69 @@ static bool ParseProcMapsLine(const std::string& line, LinuxMapEntry& out) {
+   return out.start < out.end;
+ }
+ 
++// PROCMAP_QUERY (Linux 6.11, SteamOS 3.7+): asks the kernel for the one mapping that contains an
++// address, instead of reading and parsing all of /proc/self/maps as text. Defined here because the
++// build's headers (Ubuntu 24.04, Linux 6.8) are older; the layout is the kernel's UAPI struct.
++struct ProcmapQuery {
++  uint64_t size;
++  uint64_t query_flags;
++  uint64_t query_addr;
++  uint64_t vma_start;
++  uint64_t vma_end;
++  uint64_t vma_flags;
++  uint64_t vma_page_size;
++  uint64_t vma_offset;
++  uint64_t inode;
++  uint32_t dev_major;
++  uint32_t dev_minor;
++  uint32_t vma_name_size;
++  uint32_t build_id_size;
++  uint64_t vma_name_addr;
++  uint64_t build_id_addr;
++};
++static_assert(sizeof(ProcmapQuery) == 104, "struct procmap_query layout");
++constexpr unsigned long kProcmapQuery = _IOWR('f', 17, ProcmapQuery);
++
++// 1: found (out filled), 0: no mapping there, -1: PROCMAP_QUERY not usable (older kernel).
++static int QueryEntryByIoctl(uintptr_t addr, LinuxMapEntry& out_entry) {
++  // The write-watch fault path (MMIOHandler::ExceptionCallback -> QueryProtect) and Protect()
++  // with an old-access query land here; the text of /proc/self/maps grows with every protected
++  // range, so parsing it on each fault was costly. One descriptor, kept open; the mutex keeps
++  // queries on it one at a time.
++  static std::mutex mutex;
++  static int fd = -2;  // -2: not opened yet, -1: not usable
++  std::lock_guard<std::mutex> lock(mutex);
++  if (fd == -2) {
++    fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
++    if (fd < 0) fd = -1;
++  }
++  if (fd < 0) return -1;
++  ProcmapQuery q = {};
++  q.size = sizeof(q);
++  q.query_addr = addr;
++  if (ioctl(fd, kProcmapQuery, &q) != 0) {
++    if (errno == ENOENT) return 0;
++    // ENOTTY / EINVAL: a kernel without it. Stop trying.
++    close(fd);
++    fd = -1;
++    return -1;
++  }
++  out_entry = LinuxMapEntry{};
++  out_entry.start = static_cast<uintptr_t>(q.vma_start);
++  out_entry.end = static_cast<uintptr_t>(q.vma_end);
++  out_entry.perms[0] = (q.vma_flags & 0x01) ? 'r' : '-';  // PROCMAP_QUERY_VMA_READABLE
++  out_entry.perms[1] = (q.vma_flags & 0x02) ? 'w' : '-';  // PROCMAP_QUERY_VMA_WRITABLE
++  out_entry.perms[2] = (q.vma_flags & 0x04) ? 'x' : '-';  // PROCMAP_QUERY_VMA_EXECUTABLE
++  out_entry.perms[3] = (q.vma_flags & 0x08) ? 's' : 'p';  // PROCMAP_QUERY_VMA_SHARED
++  return out_entry.start < out_entry.end ? 1 : 0;
++}
++
+ // Find the mapping entry in /proc/self/maps that contains the given address
+ static bool FindEntryForAddress(void* address, LinuxMapEntry& out_entry) {
+   const uintptr_t addr = reinterpret_cast<uintptr_t>(address);
++  if (const int found = QueryEntryByIoctl(addr, out_entry); found >= 0) {
++    return found == 1;
++  }
+   std::ifstream maps("/proc/self/maps");
+   if (!maps.is_open())
+     return false;

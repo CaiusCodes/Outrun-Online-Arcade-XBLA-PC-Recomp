@@ -23,9 +23,13 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cwchar>
 #include <deque>
+#include <filesystem>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <regex>
@@ -60,6 +64,39 @@ namespace {
 // 6: constants as one register file (no per-name members).
 // 7: 2D fetches with unnormalized coordinates (tx_coord_denorm) take texels.
 constexpr int kTranslationVersion = 7;
+
+// The cache folder's translations, read into memory at start by a background thread (and each new
+// translation added as it is written), so the game thread never opens shader files: a race's first
+// frame opened ~100 shaders' files and checked others' (open, read, close; ~20 ms of a 45-70 ms
+// frame, overnight audit). Anything not found here is read from the folder as before.
+struct MemShader {
+  std::vector<uint8_t> code;  // the final .dxil / .spv
+  int64_t cb = -1;            // the .cbsize value (-1: none)
+};
+std::mutex g_mem_mutex;
+std::unordered_map<uint64_t, std::shared_ptr<const MemShader>> g_mem[4];  // [vertex * 2 + spirv]
+std::atomic<bool> g_mem_preloading[2] = {false, false};  // [spirv]
+std::unordered_map<uint64_t, std::shared_ptr<const MemShader>>& mem_map(bool vertex, bool spirv) {
+  return g_mem[(vertex ? 2 : 0) + (spirv ? 1 : 0)];
+}
+void mem_put(uint64_t hash, bool vertex, bool spirv, std::vector<uint8_t> code, int64_t cb, bool replace = true) {
+  auto m = std::make_shared<MemShader>();
+  m->code = std::move(code);
+  m->cb = cb;
+  std::lock_guard lock(g_mem_mutex);
+  auto& slot = mem_map(vertex, spirv)[hash];
+  if (replace || !slot) slot = std::move(m);
+}
+bool read_whole(const std::filesystem::path& path, std::vector<uint8_t>& out) {
+  std::ifstream f(path, std::ios::binary);
+  if (!f) return false;
+  f.seekg(0, std::ios::end);
+  const std::streamoff size = f.tellg();
+  if (size <= 0) return false;
+  out.resize(size_t(size));
+  f.seekg(0, std::ios::beg);
+  return bool(f.read(reinterpret_cast<char*>(out.data()), size));
+}
 
 // XenosRecomp's shared definitions, prepended to every translated shader.
 constexpr char kShaderCommon[] =
@@ -264,6 +301,7 @@ struct Pool {
   std::deque<std::shared_ptr<Job>> queue;
   std::unordered_map<uint64_t, std::shared_ptr<Job>> jobs;  // queued, running or done
   bool started = false;
+  uint64_t done_count = 0;  // translations finished (and the start's cache read): TranslationsDone
 
   void start() {
     if (started) return;
@@ -293,6 +331,7 @@ struct Pool {
         job->done = true;
         job->container.clear();
         job->container.shrink_to_fit();
+        ++done_count;
       }
       finished.notify_all();
     }
@@ -322,10 +361,12 @@ struct Pool {
                    errors.substr(0, 400));
       return false;
     }
-    const std::string cb = std::to_string(cb_bytes(hlsl, vertex));
+    const uint32_t cb_value = cb_bytes(hlsl, vertex);
+    const std::string cb = std::to_string(cb_value);
     if (!write_file(file_name(job.hash, vertex, L"cbsize"), cb.data(), cb.size()) ||
         !write_file(file_name(job.hash, vertex, job.spirv ? L"final.spv" : L"final.dxil"), dxil.data(), dxil.size()))
       return false;
+    mem_put(job.hash, vertex, job.spirv, dxil, cb_value);
     LARGE_INTEGER t1, f;
     QueryPerformanceCounter(&t1);
     QueryPerformanceFrequency(&f);
@@ -359,9 +400,79 @@ const std::wstring& CacheDir() {
   return dir;
 }
 
+namespace {
+// CacheDir() is built with '\' separators; the Linux file shims convert them, std::filesystem does not.
+std::filesystem::path cache_folder() {
+#if defined(_WIN32)
+  return std::filesystem::path(CacheDir());
+#else
+  return outrun::compat::HostPath(CacheDir().c_str());
+#endif
+}
+
+// Reads the cache folder's translations for this API into memory (see MemShader). Background
+// thread, once; what the translator adds meanwhile is kept (it is the same or newer).
+void preload(bool spirv) {
+  const auto t0 = std::chrono::steady_clock::now();
+  const std::wstring ext = spirv ? L".final.spv" : L".final.dxil";
+  size_t count = 0, bytes = 0;
+  std::error_code ec;
+  for (std::filesystem::directory_iterator it(cache_folder(), ec), end; !ec && it != end;
+       it.increment(ec)) {
+    const std::wstring name = it->path().filename().wstring();
+    // <16 hex digits>.vs<ext> or .ps<ext> (translations without the kind are left to the folder)
+    const size_t tail = 3 + ext.size();
+    if (name.size() != 16 + tail || name.compare(16 + 3, ext.size(), ext) != 0) continue;
+    const std::wstring kind = name.substr(16, 3);
+    if (kind != L".vs" && kind != L".ps") continue;
+    wchar_t* stop = nullptr;
+    const std::wstring digits = name.substr(0, 16);
+    const uint64_t hash = std::wcstoull(digits.c_str(), &stop, 16);
+    if (!stop || *stop) continue;
+    std::vector<uint8_t> code;
+    if (!read_whole(it->path(), code)) continue;
+    int64_t cb = -1;
+    std::vector<uint8_t> text;
+    std::filesystem::path cb_path = it->path();
+    cb_path.replace_filename(digits + kind + L".cbsize");
+    if (read_whole(cb_path, text)) {
+      text.push_back(0);
+      unsigned v = 0;
+      if (std::sscanf(reinterpret_cast<const char*>(text.data()), "%u", &v) == 1) cb = v;
+    }
+    bytes += code.size();
+    ++count;
+    mem_put(hash, kind == L".vs", spirv, std::move(code), cb, false);
+  }
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  REXKRNL_INFO("ORNATIVE shader cache: {} translations ({:.1f} MB) read into memory in {:.0f} ms", count,
+               double(bytes) / (1024.0 * 1024.0), ms);
+}
+
+std::atomic<uint32_t> g_game_waits{0};
+}  // namespace
+
+bool Cached(uint64_t hash, bool vertex, std::vector<uint8_t>& code, int64_t& cb) {
+  std::shared_ptr<const MemShader> m;
+  {
+    std::lock_guard lock(g_mem_mutex);
+    const auto& map = mem_map(vertex, g_spirv.load());
+    const auto it = map.find(hash);
+    if (it == map.end()) return false;
+    m = it->second;
+  }
+  code = m->code;
+  cb = m->cb;
+  return true;
+}
+
 void Request(uint64_t hash, std::vector<uint8_t> container) {
   if (!REXCVAR_GET(gpu_native_translate) || container.size() < 36) return;
   const bool vertex = (container[3] & 1) != 0;
+  {  // translated already (in memory: no file check on the game thread)
+    std::lock_guard lock(g_mem_mutex);
+    if (mem_map(vertex, g_spirv.load()).count(hash)) return;
+  }
   Pool& p = pool();
   {
     std::lock_guard lock(p.mutex);
@@ -384,7 +495,27 @@ bool CompileDxil(const std::string& source, const wchar_t* profile, std::vector<
   return dxc.compile(source, profile, dxil, errors, g_spirv.load());
 }
 
-void SetSpirv(bool spirv) { g_spirv = spirv; }
+void SetSpirv(bool spirv) {
+  g_spirv = spirv;
+  if (!g_mem_preloading[spirv ? 1 : 0].exchange(true)) {
+    std::thread([spirv] {
+#if defined(_WIN32)
+      SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+      try {
+        preload(spirv);
+      } catch (...) {  // (a path the library cannot convert, say): the folder is read as before
+        REXKRNL_WARN("ORNATIVE shader cache: not read into memory");
+      }
+      {  // (the pipeline warm-up waits for this as for a translation)
+        Pool& p = pool();
+        std::lock_guard lock(p.mutex);
+        ++p.done_count;
+      }
+      pool().finished.notify_all();
+    }).detach();
+  }
+}
 bool Spirv() { return g_spirv.load(); }
 const wchar_t* FinalExtension() { return g_spirv.load() ? L"final.spv" : L"final.dxil"; }
 
@@ -394,8 +525,24 @@ bool Wait(uint64_t hash) {
   const auto it = p.jobs.find(hash ^ (g_spirv.load() ? 0x5350495256ull : 0));
   if (it == p.jobs.end()) return false;
   const std::shared_ptr<Job> job = it->second;
+  if (!job->done) g_game_waits.fetch_add(1, std::memory_order_relaxed);
   p.finished.wait(lock, [&] { return job->done; });
   return job->ok;
+}
+
+uint32_t GameThreadWaits() { return g_game_waits.load(std::memory_order_relaxed); }
+
+uint64_t TranslationsDone() {
+  Pool& p = pool();
+  std::lock_guard lock(p.mutex);
+  return p.done_count;
+}
+
+uint64_t WaitForTranslations(uint64_t seen, int timeout_ms) {
+  Pool& p = pool();
+  std::unique_lock lock(p.mutex);
+  p.finished.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return p.done_count != seen; });
+  return p.done_count;
 }
 
 void FlushTranslationSummary(bool force) {

@@ -1,4 +1,4 @@
-OutRun Online Arcade PC - 0.9.1
+OutRun Online Arcade PC - 0.9.2
 
 A native Windows PC port of OutRun Online Arcade (Xbox 360 / XBLA), built with
 ReXGlue static recompilation. You must provide your own copy of the game: this
@@ -23,7 +23,10 @@ in the menus (hover, click, right click = back, wheel scrolls).
 SETTINGS
 Help & Options > Graphics: Display Mode, Window Resolution, Render Scale,
 Image Filter (Sharpen / FSR), Texture Filtering, Anti-aliasing, Aspect Ratio,
-Show FPS and Graphics API (Direct3D 12 / Vulkan). Help & Options > Settings:
+Show FPS and FPS (experimental): 60 (default), 90 to 240, Unlimited or Display
+Refresh Rate; the game itself always runs at 60. The graphics API is chosen
+automatically (Vulkan on Linux and Steam Deck); gpu = "d3d12" or "vulkan" in
+resources\outrun.toml picks one. Help & Options > Settings:
 the game's own options plus HUD (Original / Sharp / HD / Off), Vivid Colors,
 Contrast and Black Level. Rows marked "(restart)" apply after a restart, which
 the game offers. The original Xenos renderer can be used instead of the native

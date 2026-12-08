@@ -33,6 +33,12 @@ bool Setup(uint32_t w, uint32_t h);
 // until the presenter's last use of that buffer has finished.
 uint8_t* Staging(uint32_t k);
 
+// The present thread's way (gpu_native_vk_present_thread): any buffer the presenter has finished with
+// (the next in turn; waits only if every one is still in use), held for one picture until Present or
+// Unreserve. `waited_ms`: how long it waited for the presenter. nullptr if none could be had.
+uint8_t* StagingAny(uint32_t* slot, double* waited_ms);
+void Unreserve(uint32_t slot);
+
 // The game's gamma ramp as 256 entries of R | G << 10 | B << 20 (10-bit).
 void SetRamp(const uint32_t* ramp256);
 

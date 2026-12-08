@@ -21,7 +21,7 @@ constexpr unsigned kSamples[] = {1, 2, 4, 8};
 constexpr char kHeader[] = "# OutRun PC display settings (gpu only once picked in Settings).";
 void Validate(const SettingsValues& v) {
   if (v[0] > 1 || v[1] > 2 || v[2] > 1 || v[3] > 3 || v[4] > 2 || v[5] > 1 || v[6] > 1 || v[7] > 1 || v[8] > 4 ||
-      v[9] > 3 || v[10] > 2 || v[11] > 2 || v[12] > 2 || v[13] > 3 || v[14] > 3)
+      v[9] > 3 || v[10] > 2 || v[11] > 2 || v[12] > 2 || v[13] > 3 || v[14] >= kFrameRateRows)
     throw std::runtime_error("Invalid PC settings value");
 }
 std::string Trim(std::string s) {
@@ -35,7 +35,15 @@ std::string Trim(std::string s) {
 }
 #endif
 }
-constexpr unsigned kFrameSmoothing[4] = {0, 1, 2, 4};  // row value -> outrun_frame_smoothing
+const int kFrameRates[kFrameRateRows] = {60, 90, 120, 144, 165, 180, 240, 0, 1};
+unsigned FrameRateRow(int value) {
+  if (value == 0) return 7;
+  if (value == 1) return 8;
+  unsigned best = 0;
+  for (unsigned i = 1; i < 7; ++i)
+    if (std::abs(kFrameRates[i] - value) < std::abs(kFrameRates[best] - value)) best = i;
+  return best;
+}
 const char* const kSaturation[3] = {"1.0", "1.15", "1.3"};
 const char* const kContrast[3] = {"0.9", "1.0", "1.15"};
 const char* const kBlackLevel[3] = {"0.0", "0.03", "0.06"};
@@ -84,7 +92,7 @@ std::optional<SettingsValues> LoadSettings(const std::filesystem::path& path) {
     else if (key == "color_contrast") index = 11;
     else if (key == "color_black_level") index = 12;
     else if (key == "outrun_hud") index = 13;
-    else if (key == "outrun_frame_smoothing") index = 14;
+    else if (key == "outrun_frame_rate" || key == "outrun_frame_smoothing") index = 14;  // (the second: before Frame Rate)
     else if (key == "presentation_vsync") index = 31;
     else throw std::runtime_error("Unknown PC settings field");
     if (seen & (1u << index)) throw std::runtime_error("Duplicate PC settings field");
@@ -117,10 +125,16 @@ std::optional<SettingsValues> LoadSettings(const std::filesystem::path& path) {
     } else if (index == 13) {
       if (value.size()!=1 || value[0]<'0' || value[0]>'3') throw std::runtime_error("Invalid HUD setting");
       result[13]=unsigned(value[0]-'0');
-    } else if (index == 14) {  // the cvar's 0-4 (pictures a frame); 3 is shown as 2x
+    } else if (index == 14 && key == "outrun_frame_smoothing") {
+      // Frame Smoothing, which Frame Rate replaced: 0 Off, 1 Auto (the screen's rate), 2-4 = 120/180/240.
       if (value.size()!=1 || value[0]<'0' || value[0]>'4') throw std::runtime_error("Invalid frame smoothing setting");
-      constexpr unsigned rows[] = {0, 1, 2, 2, 3};
+      constexpr unsigned rows[] = {0, 8, 2, 5, 6};
       result[14]=rows[value[0]-'0'];
+    } else if (index == 14) {  // outrun_frame_rate: 0-1000 (a value not in the list shows as the nearest row)
+      if (value.empty() || value.size() > 4 || value.find_first_not_of("0123456789") != std::string::npos ||
+          std::atoi(value.c_str()) > 1000)
+        throw std::runtime_error("Invalid frame rate setting");
+      result[14]=FrameRateRow(std::atoi(value.c_str()));
     } else if (index >= 10 && index <= 12) {
       // Numbers as the cvars take them; a hand-edited value takes the nearest choice.
       char* end = nullptr;
@@ -151,6 +165,17 @@ SavedApi SavedGraphicsApi(const std::filesystem::path& path) {
   }
   return !api ? SavedApi::None : marked ? SavedApi::Chosen : SavedApi::Legacy;
 }
+bool SavedHasKey(const std::filesystem::path& path, const std::string& key) {
+  std::ifstream file(path);
+  std::string line;
+  while (std::getline(file, line)) {
+    const auto comment = line.find('#');
+    if (comment != std::string::npos) line.resize(comment);
+    const auto equals = line.find('=');
+    if (equals != std::string::npos && Trim(line.substr(0, equals)) == key) return true;
+  }
+  return false;
+}
 void SaveSettings(const std::filesystem::path& path, const SettingsValues& values, bool write_api) {
   Validate(values);
   std::ostringstream contents;
@@ -168,7 +193,7 @@ void SaveSettings(const std::filesystem::path& path, const SettingsValues& value
            << "color_contrast = " << kContrast[values[11]] << '\n'
            << "color_black_level = " << kBlackLevel[values[12]] << '\n'
            << "outrun_hud = " << values[13] << '\n'
-           << "outrun_frame_smoothing = " << kFrameSmoothing[values[14]] << '\n';
+           << "outrun_frame_rate = " << kFrameRates[values[14]] << '\n';
   const auto bytes = contents.str();
 #if !defined(_WIN32)
   files::WriteStaged(path, bytes, true, "Save PC settings");

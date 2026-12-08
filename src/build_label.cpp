@@ -11,7 +11,7 @@
 #include <string>
 
 #if OUTRUN_HAS_NATIVE
-namespace outrun { bool NativeRendererActive(); double NativeFps(); }  // native_gpu.cpp
+namespace outrun { bool NativeRendererActive(); double NativeFps(); double NativePicturesFps(); }  // native_gpu.cpp
 #endif
 #include <rex/cvar.h>
 
@@ -84,10 +84,14 @@ class Fps final : public rex::ui::ImGuiDialog {
  private:
   void OnDraw(ImGuiIO& io) override {
     if(rex::cvar::GetFlagByName("show_fps")!="true" || !NativeRendererActive())return;
+    // Pictures presented a second. The game's own frames (always 60 when it keeps up) only
+    // when it falls behind with Frame Rate above 60, where the pictures alone would hide it.
     const double fps=NativeFps();
+    const double pictures=NativePicturesFps();
     if(fps<=0)return;
-    char text[32];
-    std::snprintf(text,sizeof(text),"%.1f FPS",fps);
+    char text[48];
+    if(pictures>fps+1.5 && fps<58.5)std::snprintf(text,sizeof(text),"%.1f FPS (game %.1f)",pictures,fps);
+    else std::snprintf(text,sizeof(text),"%.1f FPS",std::max(pictures,fps));
     ImFont* font=ImGui::GetFont();
     const float size=ImGui::GetFontSize()*std::max(1.f,std::round(io.DisplaySize.y/720.f*1.5f));
     const ImVec2 extent=font->CalcTextSizeA(size,FLT_MAX,0,text);

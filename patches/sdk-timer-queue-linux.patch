@@ -1,0 +1,24 @@
+diff --git a/src/core/timer_queue.cpp b/src/core/timer_queue.cpp
+index e49dc46..d5bbd4a 100644
+--- a/src/core/timer_queue.cpp
++++ b/src/core/timer_queue.cpp
+@@ -103,8 +103,17 @@ class TimerQueue {
+             ? claim_strategy_.last_published_after(next_sequence - 1)
+             : claim_strategy_.wait_until_published(next_sequence, next_sequence - 1, due);
+ #else
+-        dp::sequence_t available = claim_strategy_.wait_until_published(
+-            next_sequence, next_sequence - 1, due);
++        // Same wait as Windows: sleep to the next due item (at most 1 ms, to see new arrivals),
++        // then look at publication without the publication wait. That wait starts over on every
++        // pass with ~4000 pause instructions, then yields in a loop until the item is due; on the
++        // Steam Deck this thread used ~14% of a core in OutRun. Recurring items keep their
++        // schedule (due_ += interval_, as before).
++        const auto now = clock::now();
++        if (due > now) {
++          std::this_thread::sleep_for(
++              std::min<clock::duration>(due - now, std::chrono::milliseconds(1)));
++        }
++        dp::sequence_t available = claim_strategy_.last_published_after(next_sequence - 1);
+ #endif
+ 
+         // Check for timeout

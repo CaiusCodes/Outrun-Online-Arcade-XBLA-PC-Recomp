@@ -97,6 +97,38 @@ int main() {
       Check(SavedGraphicsApi(path)==SavedApi::Legacy,"0.9.0 file not recognised");
       Check(SavedGraphicsApi(directory/"missing.toml")==SavedApi::None,"Missing file has an API");
     }
+    {
+      // Frame Rate (Graphics > FPS (experimental)): saved as outrun_frame_rate; Frame Smoothing files converted; any 0-1000 read
+      // as the nearest row.
+      SettingsValues v{};v[14]=3;SaveSettings(path,v);
+      { std::ifstream in(path); std::string saved((std::istreambuf_iterator<char>(in)), {});
+        Check(saved.find("outrun_frame_rate = 144")!=std::string::npos && saved.find("outrun_frame_smoothing")==std::string::npos,
+              "Frame Rate not saved as its cvar"); }
+      Check((*LoadSettings(path))[14]==3,"Frame Rate reload");
+      v[14]=7;SaveSettings(path,v);Check((*LoadSettings(path))[14]==7,"Unlimited reload");
+      v[14]=8;SaveSettings(path,v);Check((*LoadSettings(path))[14]==8,"Display Refresh Rate reload");
+      const char* head="fullscreen = false\nresolution_scale = 1\nshow_fps = false\n";
+      const unsigned legacy[5]={0,8,2,5,6};
+      for (unsigned i=0;i<5;++i) {
+        { std::ofstream out(path); out << head << "outrun_frame_smoothing = " << i << "\n"; }
+        Check((*LoadSettings(path))[14]==legacy[i] && SavedHasKey(path,"outrun_frame_smoothing") &&
+              !SavedHasKey(path,"outrun_frame_rate"),"Frame Smoothing file not converted");
+      }
+      { std::ofstream out(path); out << head << "outrun_frame_rate = 100\n"; }
+      Check((*LoadSettings(path))[14]==1 && kFrameRates[1]==90,"Hand-edited frame rate not the nearest row");
+      { std::ofstream out(path); out << head << "outrun_frame_rate = 30\n"; }
+      Check((*LoadSettings(path))[14]==0,"Frame rate under 60 not shown as 60");
+      for (const char* bad : {"-1", "1001", "fast", "", "12.5"}) {
+        { std::ofstream out(path); out << head << "outrun_frame_rate = " << bad << "\n"; }
+        bool rejected=false;try{LoadSettings(path);}catch(...){rejected=true;}
+        Check(rejected,"Invalid frame rate accepted");
+      }
+      { std::ofstream out(path); out << head << "outrun_frame_rate = 120\noutrun_frame_smoothing = 2\n"; }
+      bool twice=false;try{LoadSettings(path);}catch(...){twice=true;}
+      Check(twice,"Frame Rate and Frame Smoothing both accepted");
+      Check(FrameRateRow(0)==7 && FrameRateRow(1)==8 && FrameRateRow(60)==0 && FrameRateRow(240)==6 && FrameRateRow(1000)==6 &&
+            FrameRateRow(150)==3,"Frame rate rows");
+    }
     SaveSettings(path, {0,0,0,3});
     Check(*LoadSettings(path)==SettingsValues{0,0,0,3}, "Output size changed render scale");
     SaveSettings(path, {1,2,1});

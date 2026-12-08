@@ -92,3 +92,30 @@ xma-start-latency.patch, Linux only): ReXGlue upstream's Wayland surface type (3
 driver chosen by SDL_VIDEO_DRIVER (x11 when unset) and logged, the guest memory's /dev/shm name removed right
 after it is created, and `host_display_timing_log` (VK_KHR_present_id/present_wait: when presents reach the
 screen). See docs/DECK-FREEZE.md.
+
+`sdk-thread-start.patch` (7 December 2026, overnight audit, Linux only, applied after the patches above; not in
+0.9.1; in the next Linux build, tools/linux/build-next.sh): `ThreadStartRoutine` in src/core/threading_posix.cpp set a suspended thread's
+suspend count in a second locked step after ending kUninitialized. `Resume()` waits for the first step and does
+nothing while the count is 0, so a resume that came between the two was lost and the thread never ran. On the
+Deck this was a rare first-start hang (stuck at boot or on the title after Start; 3 of about 69 first starts,
+3 of 10 with six busy loops beside the game), different threads parked each time (the file reader, a GPU
+start-up worker, a thread started at Start). The patch sets the count in the same locked step. 0.9.1 with a
+runtime built with it: 0 of 12 stuck in the same loaded test. The next Linux build (with the two patches below):
+0 of 24 starts stuck in Game Mode through Steam and headless, against 0.9.1's 2 of 10 in the same Game Mode test.
+Details: OVERNIGHT-AUDIT-REPORT.md ("Steam Deck"), docs/audit/FOLLOWUPS-20261207.md.
+
+`sdk-timer-queue-linux.patch` (7 December 2026, Linux only, after sdk-thread-start.patch; tested on the Deck in
+the next Linux build: the thread 16.6% -> 0.8% of a core in races, the game 123% -> 105%, APU 0.25 W less, frame
+times unchanged): the runtime's timer thread waited for new items with disruptorplus's publication wait, which starts each
+pass with ~4000 pause instructions and then yields in a loop until the next item is due; on the Deck the thread
+used ~14% of a core in every run. Linux now does what timer-queue-wait.patch already does on Windows: sleep to
+the next due item (at most 1 ms, to see new items), then look at publication without waiting. Callback,
+recurrence and disarm code unchanged.
+
+`sdk-procmap-query.patch` (7 December 2026, Linux only; in the next Linux build, which starts and races normally;
+its gain was not measurable in races, where the maps parse was 0.01% of 0.9.1's samples): memory::QueryProtect and
+Protect() with an old-access query found an address's mapping by reading and parsing all of /proc/self/maps,
+on every write-watch fault (MMIOHandler::ExceptionCallback, under the global lock); that text grows with every
+protected range. They now ask the kernel for the one mapping with the PROCMAP_QUERY ioctl (Linux 6.11, SteamOS
+3.7 and later; struct defined locally because the build's headers are 6.8), falling back to the old parse on
+an older kernel. Steps for both: tools/linux/build-next.sh.

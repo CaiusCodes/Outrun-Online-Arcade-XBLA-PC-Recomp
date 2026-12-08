@@ -3,6 +3,7 @@
 #include "native_vk_output.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -91,10 +92,14 @@ struct PushConstants {
   float highlight_scale, highlight[4];
 };
 
-// 6: Frame Smoothing's in-between pictures each need one (native_gpu.cpp, Out::kOutMax); 3 in turn otherwise.
-constexpr uint32_t kSlots = 6;
-// Staging (game thread) and Present (the present thread with Frame Smoothing) touch the slots' fences.
+// 8: Frame Rate's pictures each need one while queued (native_gpu.cpp, interp_ensure_frames: two
+// pictures a game frame at most on Vulkan, a frame's own and the last frame's still queued, and the
+// one showing); 3 in turn at 60.
+constexpr uint32_t kSlots = 8;
+// Staging (game thread) and Present (the present thread above 60) touch the slots' fences.
 std::mutex g_slots_mutex;
+// The gamma ramp: set by the game thread, copied into a slot by Present (the present thread).
+std::mutex g_ramp_mutex;
 
 struct Output {
   VulkanPresenter* presenter = nullptr;
@@ -107,6 +112,8 @@ struct Output {
   bool coherent = true;
   VkFence fence[kSlots] = {};
   bool submitted[kSlots] = {};
+  bool reserved[kSlots] = {};  // (StagingAny: holds a picture's pixels until Present or Unreserve)
+  uint32_t next = 0;           // (StagingAny: where the turn goes on)
   VkCommandPool pool = VK_NULL_HANDLE;
   VkCommandBuffer cmd[kSlots] = {};
   VkDescriptorSetLayout set_layout = VK_NULL_HANDLE;
@@ -384,11 +391,50 @@ uint8_t* Staging(uint32_t k) {
   return out.mapped[k];
 }
 
-void SetRamp(const uint32_t* ramp256) { std::memcpy(out.ramp, ramp256, sizeof(out.ramp)); }
+uint8_t* StagingAny(uint32_t* slot, double* waited_ms) {
+  std::lock_guard<std::mutex> lock(g_slots_mutex);
+  if (waited_ms) *waited_ms = 0;
+  if (!out.device) return nullptr;
+  const VulkanDevice::Functions& dfn = out.device->functions();
+  const VkDevice dev = out.device->device();
+  uint32_t pick = UINT32_MAX;
+  for (uint32_t i = 0; i < kSlots && pick == UINT32_MAX; ++i) {  // finished with, no waiting
+    const uint32_t s = (out.next + i) % kSlots;
+    if (!out.reserved[s] && (!out.submitted[s] || dfn.vkGetFenceStatus(dev, out.fence[s]) == VK_SUCCESS)) pick = s;
+  }
+  for (uint32_t i = 0; i < kSlots && pick == UINT32_MAX; ++i) {  // all in use: the next in turn, once finished
+    const uint32_t s = (out.next + i) % kSlots;
+    if (!out.reserved[s]) pick = s;
+  }
+  if (pick == UINT32_MAX) return nullptr;
+  if (out.submitted[pick]) {
+    const auto t0 = std::chrono::steady_clock::now();
+    wait_slot(pick);
+    if (waited_ms) *waited_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  }
+  out.reserved[pick] = true;
+  out.next = (pick + 1) % kSlots;
+  *slot = pick;
+  return out.mapped[pick];
+}
+
+void Unreserve(uint32_t slot) {
+  std::lock_guard<std::mutex> lock(g_slots_mutex);
+  if (slot < kSlots) out.reserved[slot] = false;
+}
+
+void SetRamp(const uint32_t* ramp256) {
+  std::lock_guard<std::mutex> lock(g_ramp_mutex);
+  std::memcpy(out.ramp, ramp256, sizeof(out.ramp));
+}
 
 bool Present(uint32_t k, const OutputSettings& settings) {
   std::lock_guard<std::mutex> lock(g_slots_mutex);
-  std::memcpy(out.mapped[k] + out.pixel_bytes, out.ramp, sizeof(out.ramp));
+  out.reserved[k] = false;  // (StagingAny's hold ends: submitted below, or given up)
+  {
+    std::lock_guard<std::mutex> ramp_lock(g_ramp_mutex);
+    std::memcpy(out.mapped[k] + out.pixel_bytes, out.ramp, sizeof(out.ramp));
+  }
   const VulkanDevice::Functions& dfn = out.device->functions();
   const VkDevice dev = out.device->device();
   if (!out.coherent) {

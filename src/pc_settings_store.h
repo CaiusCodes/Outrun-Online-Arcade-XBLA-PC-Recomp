@@ -11,9 +11,15 @@ using SettingsValues = std::array<unsigned, 15>; // fullscreen, render scale ind
                                                 // texture filtering (off..16x), anti-aliasing (off, 2x, 4x, 8x),
                                                 // vivid colours, contrast, black level (choice indices);
                                                 // HUD (0 Original, 1 Sharp, 2 HD, 3 Off);
-                                                // Frame Smoothing (0 Off, 1 Auto, 2 2x, 3 4x; experimental, pause menu)
+                                                // Frame Rate (row: 60, 90, 120, 144, 165, 180, 240, Unlimited,
+                                                // Display Refresh Rate; pause menu)
 // Values when a key is absent (older files): 4x filtering and anti-aliasing, normal contrast.
 SettingsValues DefaultSettings();
+// Frame Rate rows as outrun_frame_rate takes them (0 Unlimited, 1 the screen's refresh rate).
+inline constexpr unsigned kFrameRateRows = 9;
+extern const int kFrameRates[kFrameRateRows];
+// The row showing an outrun_frame_rate value: its own, or the nearest (60 and under: 60).
+unsigned FrameRateRow(int value);
 // The colour choices as the SDK's color_* cvars take them.
 extern const char* const kSaturation[3];
 extern const char* const kContrast[3];
@@ -31,6 +37,8 @@ void SaveSettings(const std::filesystem::path& path, const SettingsValues& value
 // wrote it on every Accept (so "d3d12" there may just be the old default).
 enum class SavedApi { None, Chosen, Legacy };
 SavedApi SavedGraphicsApi(const std::filesystem::path& path);
+// Whether a saved file sets `key` (e.g. outrun_frame_smoothing, from before Frame Rate).
+bool SavedHasKey(const std::filesystem::path& path, const std::string& key);
 
 class SettingsSession {
  public:

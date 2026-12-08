@@ -161,6 +161,9 @@ set(OUTRUN_SOURCES
     src/test_capture.cpp
     src/audio_barrier.cpp
     src/file_trace.cpp
+    src/boot_wait.cpp
+    src/inflate_watch.cpp
+    src/file_reader_fixes.cpp
 )
 # Help & Options > Check for Updates / Setup: WinHTTP and the Windows launcher;
 # on Linux curl and "OutRun Online Arcade.sh --update" (resources/outrun_update.py).
@@ -168,7 +171,7 @@ list(APPEND OUTRUN_SOURCES src/update_prompt.cpp)
 
 # The release version: the title screen (src/build_label.cpp), the build label
 # and the executable's file version (src/outrun.rc.in).
-set(OUTRUN_VERSION "0.9.1")
+set(OUTRUN_VERSION "0.9.2")
 # The file version is four numbers: X.Y[.Z] and a letter as the fourth (0.9.1 = 0,9,1,0; a letter suffix such as 0.9a = 0,9,0,1).
 string(REGEX MATCH "^([0-9]+)\.([0-9]+)(\.([0-9]+))?([a-z]?)" _or_v "${OUTRUN_VERSION}")
 set(_or_patch "${CMAKE_MATCH_4}")
@@ -535,6 +538,14 @@ endif()
 
 if(WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     target_compile_options(outrun PRIVATE -g -gcodeview)
+    # The renderer and its libraries link into outrun.exe too: give them debug info as well, so crash
+    # reports and profiles name their functions (without it every renderer frame showed as the nearest
+    # exported hook, e.g. sub_82286760). Debug info only: the generated code is the same.
+    foreach(_or_dbg IN ITEMS outrun_native outrun_plume outrun_xenosrecomp)
+        if(TARGET ${_or_dbg})
+            target_compile_options(${_or_dbg} PRIVATE -g -gcodeview)
+        endif()
+    endforeach()
     target_link_options(outrun PRIVATE "LINKER:/DEBUG")
     # Link map beside outrun.exe (crash reports give outrun.exe+offset); kept
     # with each build's local output, not part of the release ZIP.

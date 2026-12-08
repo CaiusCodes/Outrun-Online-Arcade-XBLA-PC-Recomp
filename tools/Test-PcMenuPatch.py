@@ -36,8 +36,8 @@ PAIRS, HEADING_PUSHES, DESCRIPTION_PUSHES, LOAD_MENU, SECTION_LOOKUP = 0x63, 0xA
 ORDER = [2, None, 3, 1, 0, 'U', 'S']  # shown cards as original positions; None = Graphics, 'U' = Check for Updates, 'S' = Setup
 UPDATE_SETTING = 1100  # the setter id the Check for Updates card sends
 SETUP_SETTING = 1101  # and the Setup card's
-GRAPHICS_SETTINGS = [1024, 1027, 1032, 1033, 1028, 1026, 1025, 1029, 1031]
-GRAPHICS_CHOICES = [2, 4, 5, 4, 3, 2, 3, 2, 2]
+GRAPHICS_SETTINGS = [1024, 1027, 1032, 1033, 1028, 1026, 1038, 1025, 1029]  # 1038: FPS (experimental), Frame Rate
+GRAPHICS_CHOICES = [2, 4, 5, 4, 3, 2, 9, 3, 2]
 SETTINGS_ROWS = 0x23F  # op_22 of Settings' five rows; the picture rows go before it
 PICTURE_SETTINGS = [1034, 1035, 1036, 1037]  # Vivid Colours, Contrast, Black Level, HUD
 PAUSE_ROWS = 0x2F7  # op_22 of the in-race Settings' three rows (pause menu, global 8); HUD goes before it
@@ -76,7 +76,7 @@ with tempfile.TemporaryDirectory(prefix='pc-menu-test-', dir=ROOT/'out') as dire
     assert delta % 4 == 0
     # (at, inserted bytes, replaced bytes); the block is what is left of the delta.
     edits = [(PAIRS, 17*len(ORDER), 68), (HEADING_PUSHES, 5*len(ORDER), 20), (DESCRIPTION_PUSHES, 5*len(ORDER), 20), (LOAD_MENU, 2*len(ORDER)+7, 0),
-             (SECTION_LOOKUP, 1, 0), (SETTINGS_ROWS, 3*(26+15)+(26+20), 0), (PAUSE_ROWS, 2*(26+20), 0)]
+             (SECTION_LOOKUP, 1, 0), (SETTINGS_ROWS, 3*(26+15)+(26+20), 0), (PAUSE_ROWS, 26+20, 0)]
     edits.append((DISPATCH, delta-sum(n-r for _, n, r in edits), 0))
 
     def replaced(offset):
@@ -109,7 +109,7 @@ with tempfile.TemporaryDirectory(prefix='pc-menu-test-', dir=ROOT/'out') as dire
         elif position == SETTINGS_ROWS:
             assert old['operands'] == '080000000005' and new['operands'] == '080000000009'
         elif position == PAUSE_ROWS:
-            assert old['operands'] == '080000000003' and new['operands'] == '080000000005'
+            assert old['operands'] == '080000000003' and new['operands'] == '080000000004'
         else:
             assert new['operands'] == old['operands'], hex(position)
     # Six cards: [Graphics, the Settings gear] and [Check for Updates, How to
@@ -132,11 +132,11 @@ with tempfile.TemporaryDirectory(prefix='pc-menu-test-', dir=ROOT/'out') as dire
     settings_new = initializer([i for i in after if moved(0x181) <= i['offset']+80 < moved(0x24D)], None)
     assert settings_new[0][:2] == settings_old[0][:2] and settings_new[0][2][:5] == settings_old[0][2]
     assert [row[1] for row in settings_new[0][2][5:]] == PICTURE_SETTINGS and [len(row[4]) for row in settings_new[0][2][5:]] == [3, 3, 3, 4]
-    # The in-race Settings (pause menu, global 8): the game's three rows, then HUD and Frame Smoothing.
+    # The in-race Settings (pause menu, global 8): the game's three rows, then HUD.
     pause_old = initializer([i for i in before if 0x293 <= i['offset']+80 < 0x305], None)
     pause_new = initializer([i for i in after if moved(0x293) <= i['offset']+80 < moved(0x305)], None)
     assert pause_new[0][:2] == pause_old[0][:2] and pause_new[0][2][:3] == pause_old[0][2]
-    assert [row[1] for row in pause_new[0][2][3:]] == [1037, 1038] and [len(row[4]) for row in pause_new[0][2][3:]] == [4, 4]
+    assert [row[1] for row in pause_new[0][2][3:]] == [1037] and [len(row[4]) for row in pause_new[0][2][3:]] == [4]
     # The Graphics block: card index 4 (global 1, field 0), the pane in
     # global 9, the shared editor, then past the original dispatch.
     block = [i for i in after if moved(DISPATCH, True) <= i['offset']+80 < moved(DISPATCH)]
