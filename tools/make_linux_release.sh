@@ -29,8 +29,11 @@ mkdir -p "$RES" "$STAGE/licenses"
 install -m 755 "$PKG/linux/OutRun Online Arcade.sh" "$STAGE/OutRun Online Arcade.sh"
 sed "s/@VERSION@/$VERSION/g" "$PKG/linux/README.txt" > "$STAGE/README.txt"
 cp "$PKG"/licenses/*.txt "$STAGE/licenses/"
-# Windows-only components' licences (Direct3D 12 allocator, FidelityFX) do not apply here.
-rm -f "$STAGE/licenses/LICENSE-D3D12MemoryAllocator.txt" "$STAGE/licenses/LICENSE-FidelityFX-"*.txt
+# The Direct3D 12 allocator is Windows-only: its licence does not apply here. The FidelityFX FSR1 / CAS
+# shaders (Image Filter) are in the SDK's Vulkan presenter when it is built with
+# REXGLUE_OUTRUN_SPATIAL_FILTERS, and THIRD_PARTY_NOTICES.txt points at their licence files: they stay then.
+rm -f "$STAGE/licenses/LICENSE-D3D12MemoryAllocator.txt"
+grep -aq guest_output_ffx "$SDKLIB/librexruntime.so" || rm -f "$STAGE/licenses/LICENSE-FidelityFX-"*.txt
 
 install -m 755 "$BUILD/outrun" "$RES/"
 install -m 644 "$SDKLIB/librexgpu-xenos.so" "$SDKLIB/librexruntime.so" "$SDKLIB/libTracyClient.so" "$RES/"
@@ -70,6 +73,9 @@ for f in "$RES/outrun" "$RES"/*.so; do
   rp="$(readelf -d "$f" | sed -n 's/.*\(RPATH\|RUNPATH\).*\[\(.*\)\]/\2/p')"
   [ -z "$rp" ] || [ "$rp" = '$ORIGIN' ] || { echo "AUDIT: $f search path $rp" >&2; bad=1; }
 done
+if grep -aq guest_output_ffx "$RES/librexruntime.so" && ! ls "$STAGE/licenses/LICENSE-FidelityFX-"*.txt >/dev/null 2>&1; then
+  echo "AUDIT: the FidelityFX shaders ship without their licence files" >&2; bad=1
+fi
 [ "$bad" = 0 ] || { echo "Release audit failed." >&2; exit 1; }
 
 (cd "$OUT/staging-linux" && tar --owner=0 --group=0 -czf "$OUT/$NAME.tar.gz" "OutRun Online Arcade")

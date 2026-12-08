@@ -171,7 +171,7 @@ list(APPEND OUTRUN_SOURCES src/update_prompt.cpp)
 
 # The release version: the title screen (src/build_label.cpp), the build label
 # and the executable's file version (src/outrun.rc.in).
-set(OUTRUN_VERSION "0.9.2")
+set(OUTRUN_VERSION "0.9.3")
 # The file version is four numbers: X.Y[.Z] and a letter as the fourth (0.9.1 = 0,9,1,0; a letter suffix such as 0.9a = 0,9,0,1).
 string(REGEX MATCH "^([0-9]+)\.([0-9]+)(\.([0-9]+))?([a-z]?)" _or_v "${OUTRUN_VERSION}")
 set(_or_patch "${CMAKE_MATCH_4}")
