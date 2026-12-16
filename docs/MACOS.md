@@ -93,6 +93,10 @@ The SDK checkout is prepared as on Linux (`docs/LINUX.md`), plus
 tools/macos/make-app.sh <folder>      # makes <folder>/OutRun.app
 ```
 
+With `COPY_ASSETS=1` the game data is copied into the bundle instead of
+linked, for a self-contained app you can move to `/Applications`. It then holds
+data from your own game package: keep it for yourself, never share it.
+
 It copies the game, the SDK libraries and Homebrew's MoltenVK into
 `OutRun.app/Contents/MacOS`, with `tools/macos/outrun.toml` and
 `defaults.toml` (kept if already there), and links `assets` to

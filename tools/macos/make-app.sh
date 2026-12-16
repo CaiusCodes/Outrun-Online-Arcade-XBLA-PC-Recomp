@@ -13,7 +13,14 @@ for m in /opt/homebrew/lib/libMoltenVK.dylib /opt/homebrew/opt/molten-vk/lib/lib
   [ -f "$m" ] && { install -m 644 "$m" "$BIN/libMoltenVK.dylib"; break; }; done
 [ -f "$BIN/defaults.toml" ] || cp "$ROOT/tools/macos/defaults.toml" "$BIN/"
 [ -f "$BIN/outrun.toml" ] || cp "$ROOT/tools/macos/outrun.toml" "$BIN/outrun.toml"
-[ -e "$BIN/assets" ] || ln -s "$ASSETS" "$BIN/assets"
+# COPY_ASSETS=1: a self-contained app with the game data inside (yours only:
+# never share it); otherwise a link to the assets folder.
+if [ "${COPY_ASSETS:-0}" = 1 ]; then
+  [ -L "$BIN/assets" ] && rm "$BIN/assets"
+  [ -d "$BIN/assets" ] || cp -R "$ASSETS" "$BIN/assets"
+else
+  [ -e "$BIN/assets" ] || ln -s "$ASSETS" "$BIN/assets"
+fi
 # Native renderer (gpu_native): DXC for its shaders, the boot pipeline list and the HD HUD art.
 B="$ROOT/out/build/mac-arm64-release"
 [ -f "$B/libdxcompiler.dylib" ] && install -m 755 "$B/libdxcompiler.dylib" "$BIN/"
