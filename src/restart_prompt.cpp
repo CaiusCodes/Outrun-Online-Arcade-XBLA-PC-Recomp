@@ -11,6 +11,7 @@
 // hook runs), so the new copy is started first and told, through
 // OUTRUN_RESTART_WAIT_PID, to wait for this one to exit before it begins.
 #include "restart_prompt.h"
+#include "posix_platform.h"
 #include "keyboard_prompt.h"
 #include "menu_pointer.h"
 #include "menu_footer.h"
@@ -63,14 +64,9 @@ constexpr wchar_t kWaitVariable[] = L"OUTRUN_RESTART_WAIT_PID";
 constexpr char kWaitVariableA[] = "OUTRUN_RESTART_WAIT_PID";
 bool Relaunch() {
   std::error_code ec;
-  const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
-  if (ec) return false;
-  std::vector<std::string> args;
-  {
-    std::ifstream in("/proc/self/cmdline", std::ios::binary);
-    std::string arg;
-    while (std::getline(in, arg, char(0))) args.push_back(arg);
-  }
+  const auto exe = outrun::posix::ExePath();
+  if (exe.empty()) return false;
+  std::vector<std::string> args = outrun::posix::CommandLine();
   if (args.empty()) args.push_back(exe.string());
   std::vector<char*> argv;
   for (auto& a : args) argv.push_back(a.data());

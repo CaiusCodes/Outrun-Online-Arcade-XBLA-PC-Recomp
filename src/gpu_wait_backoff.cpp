@@ -1,4 +1,5 @@
 #include "gpu_wait_backoff.h"
+#include "posix_platform.h"
 #include <chrono>
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -28,8 +29,7 @@ void Backoff(uint32_t address,uint32_t stamp,bool waiting,WaitSample* sample,uin
   if(budget.Poll(address,stamp,now)==Action::Yield){std::this_thread::yield();return;}
   sleep_us=sleep_us<50?50:(sleep_us>500?500:sleep_us);
   if(sample)sample->action=Action::Sleep;
-  timespec ts{0,long(sleep_us)*1000};
-  while(clock_nanosleep(CLOCK_MONOTONIC,0,&ts,&ts)==EINTR){}
+  outrun::posix::SleepMonotonic(timespec{0,long(sleep_us)*1000});
 #else
   struct State {
     Budget budget;

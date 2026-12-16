@@ -11,10 +11,13 @@
 // memory effects are the original's (the same flag word, the same reset);
 // only how the wait passes the time differs. Windows keeps the original.
 #include "generated/default/outrun_init.h"
+#include "posix_platform.h"
 #include <rex/hook.h>
 
 #if !defined(_WIN32)
+#if defined(__x86_64__)
 #include <immintrin.h>
+#endif
 #include <time.h>
 
 #include <cerrno>
@@ -39,13 +42,11 @@ REX_HOOK_RAW(sub_82476D00) {
       return;
     }
     if (spins < 256) {
-      _mm_pause();
+      outrun::posix::CpuRelax();
     } else if (spins < 512) {
       std::this_thread::yield();
     } else {
-      timespec ts{0, 50000};
-      while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR) {
-      }
+      outrun::posix::SleepMonotonic(timespec{0, 50000});
     }
   }
 }

@@ -3638,7 +3638,9 @@ void block_colour(const uint8_t* block, int& r, int& g, int& b) {
 // Linux: the key's name in a bold face from the system fonts, with stb_truetype
 // (as GDI's DrawText does on Windows: em height, centred, grey anti-aliasing).
 std::vector<uint8_t> load_key_font() {
-  for (const char* path : {"/usr/share/fonts/noto/NotoSans-Black.ttf", "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+  for (const char* path : {"/System/Library/Fonts/Supplemental/Arial Black.ttf",
+                           "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+                           "/usr/share/fonts/noto/NotoSans-Black.ttf", "/usr/share/fonts/noto/NotoSans-Bold.ttf",
                            "/usr/share/fonts/TTF/NotoSans-Bold.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
                            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
                            "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
@@ -6510,13 +6512,23 @@ void copy_scene_to(RenderTexture* dst) {
 // the schedule re-anchors after a real hitch).
 void precise_wait_until(double target_ms) {
 #if !defined(_WIN32)
+#if defined(__APPLE__)
+  // macOS coalesces ordinary sleeps by up to a few milliseconds: spin longer.
+  const double ahead = 2.0;
+#else
   const double ahead = 0.7;
+#endif
   const double now = now_ms();
   if (target_ms - now > ahead) {
     const double ms = target_ms - now - ahead;
     timespec ts{time_t(ms / 1000.0), long(std::fmod(ms, 1000.0) * 1e6)};
+#if defined(__APPLE__)
+    while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {
+    }
+#else
     while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR) {
     }
+#endif
   }
   while (now_ms() < target_ms) std::this_thread::yield();
 }
@@ -9784,7 +9796,11 @@ RENDERDOC_API_1_0_1* renderdoc_api() {
     auto get = reinterpret_cast<pRENDERDOC_GetAPI>(GetProcAddress(m, "RENDERDOC_GetAPI"));
 #else
     // Only when RenderDoc injected itself (never load the system's copy).
+    #if defined(__APPLE__)
+    void* m = dlopen("librenderdoc.dylib", RTLD_NOW | RTLD_NOLOAD);
+#else
     void* m = dlopen("librenderdoc.so", RTLD_NOW | RTLD_NOLOAD);
+#endif
     if (!m) return nullptr;
     auto get = reinterpret_cast<pRENDERDOC_GetAPI>(dlsym(m, "RENDERDOC_GetAPI"));
 #endif

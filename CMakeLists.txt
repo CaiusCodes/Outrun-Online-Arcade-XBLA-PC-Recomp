@@ -195,6 +195,15 @@ else()
 endif()
 
 rexglue_setup_target(outrun GPU_PLUGINS xenos)
+if(APPLE)
+    # macOS file systems are case-insensitive: with the project root as a -I
+    # path, its VERSION file stands in for the standard <version> header. The
+    # root is needed only for "generated/..." includes: -iquote.
+    get_target_property(_or_incs outrun INCLUDE_DIRECTORIES)
+    list(REMOVE_ITEM _or_incs "${CMAKE_CURRENT_SOURCE_DIR}")
+    set_target_properties(outrun PROPERTIES INCLUDE_DIRECTORIES "${_or_incs}")
+    target_compile_options(outrun PRIVATE "-iquote${CMAKE_CURRENT_SOURCE_DIR}")
+endif()
 if(WIN32)
     target_link_libraries(outrun PRIVATE ws2_32 iphlpapi xinput9_1_0 winhttp bcrypt)
     # Player log (src/player_log.cpp): adapter and driver, controller names, F8 screenshots.
@@ -202,7 +211,12 @@ if(WIN32)
 else()
     # Linux (src/win32_compat.h): SDL3 for the pad, keys and window, dlopen/dlsym.
     # (atomic: std::atomic of the menu pointer's structs, which are not lock-free)
-    target_link_libraries(outrun PRIVATE ${CMAKE_DL_LIBS} atomic)
+    if(APPLE)
+        # macOS: no separate libatomic (compiler-rt has the helpers); Cocoa for SDL's windows.
+        target_link_libraries(outrun PRIVATE ${CMAKE_DL_LIBS})
+    else()
+        target_link_libraries(outrun PRIVATE ${CMAKE_DL_LIBS} atomic)
+    endif()
     # One SDL for the whole game: librexruntime.so has SDL3 built in and exports it, but the
     # installed rex::runtime target also hands the static libSDL3.a to the executable, which
     # then had a second, uninitialised SDL (its Vulkan calls jumped to address 0). The game
@@ -242,6 +256,10 @@ target_include_directories(outrun PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated
 # patches/xenosrecomp.patch applied. The native-probe research hooks
 # (src/native_probe.cpp) overlap these hooks and are not built with them.
 option(OUTRUN_NATIVE_RENDERER "Build the native Plume renderer into outrun.exe" ON)
+if(NOT OUTRUN_NATIVE_RENDERER)
+    # The test pad's and keyboard context's counters live in native_gpu.cpp.
+    target_sources(outrun PRIVATE src/native_fallback.cpp)
+endif()
 if(WIN32 AND OUTRUN_NATIVE_RENDERER)
     set(OUTRUN_PLUME_DIR "${CMAKE_CURRENT_SOURCE_DIR}/out/dependencies/plume" CACHE PATH "Plume checkout")
     set(OUTRUN_XENOSRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/out/dependencies/XenosRecomp" CACHE PATH "XenosRecomp checkout")
@@ -322,7 +340,9 @@ if(WIN32 AND OUTRUN_NATIVE_RENDERER)
     # Settings > HUD = HD: the redrawn HUD art (tools/hud-art/make_hud_art.py), beside the exe in hud.
     add_custom_command(TARGET outrun POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/native/hud" "$<TARGET_FILE_DIR:outrun>/hud")
-elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND OUTRUN_NATIVE_RENDERER)
+elseif((CMAKE_SYSTEM_NAME STREQUAL "Linux" OR APPLE) AND OUTRUN_NATIVE_RENDERER)
+    # macOS uses this path too: Plume's Vulkan backend on MoltenVK, and the
+    # macOS libdxcompiler.dylib that XenosRecomp ships (lib/arm64, universal).
     # The same renderer on Linux: Plume's Vulkan backend only (SDL windows:
     # PLUME_SDL_VULKAN_ENABLED, the SDK's volk), XenosRecomp, and DXC's
     # libdxcompiler.so (HLSL -> SPIR-V; no dxil needed), staged beside the
@@ -332,7 +352,12 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND OUTRUN_NATIVE_RENDERER)
     set(OUTRUN_XENOSRECOMP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/out/dependencies/XenosRecomp" CACHE PATH "XenosRecomp checkout")
     set(_or_xr "${OUTRUN_XENOSRECOMP_DIR}/XenosRecomp")
     set(_or_dxc "${OUTRUN_XENOSRECOMP_DIR}/thirdparty/dxc-bin")
-    if(NOT EXISTS "${OUTRUN_PLUME_DIR}/plume_vulkan.cpp" OR NOT EXISTS "${_or_dxc}/lib/x64/libdxcompiler.so")
+    if(APPLE)
+        set(_or_dxc_lib "${_or_dxc}/lib/arm64/libdxcompiler.dylib")
+    else()
+        set(_or_dxc_lib "${_or_dxc}/lib/x64/libdxcompiler.so")
+    endif()
+    if(NOT EXISTS "${OUTRUN_PLUME_DIR}/plume_vulkan.cpp" OR NOT EXISTS "${_or_dxc_lib}")
         message(FATAL_ERROR "Native renderer libraries missing (Plume, XenosRecomp with dxc-bin), "
                             "or configure with -DOUTRUN_NATIVE_RENDERER=OFF")
     endif()
@@ -347,6 +372,12 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND OUTRUN_NATIVE_RENDERER)
     target_compile_definitions(outrun PRIVATE OUTRUN_HAS_NATIVE=1)
     add_library(outrun_plume STATIC "${OUTRUN_PLUME_DIR}/plume_vulkan.cpp")
     set_property(TARGET outrun_plume PROPERTY POSITION_INDEPENDENT_CODE ON)
+    if(APPLE)
+        # Plume's Cocoa window helpers (used by its Vulkan swap chain on macOS).
+        enable_language(OBJCXX)
+        target_sources(outrun_plume PRIVATE "${OUTRUN_PLUME_DIR}/plume_apple.mm")
+        target_link_libraries(outrun_plume PUBLIC "-framework Cocoa" "-framework QuartzCore" "-framework Metal" "-framework IOKit" "-framework CoreFoundation")
+    endif()
     target_include_directories(outrun_plume PUBLIC
         "${OUTRUN_PLUME_DIR}"
         "${OUTRUN_PLUME_DIR}/contrib/volk"
@@ -383,7 +414,7 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND OUTRUN_NATIVE_RENDERER)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_or_xr}/shader_common.h")
     add_custom_command(TARGET outrun POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${_or_dxc}/lib/x64/libdxcompiler.so"
+            "${_or_dxc_lib}"
             "${CMAKE_CURRENT_SOURCE_DIR}/native/native_pipelines.bin" "$<TARGET_FILE_DIR:outrun>")
     add_custom_command(TARGET outrun POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/native/hud" "$<TARGET_FILE_DIR:outrun>/hud")
