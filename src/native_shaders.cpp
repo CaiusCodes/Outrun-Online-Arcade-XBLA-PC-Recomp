@@ -208,10 +208,15 @@ struct Dxc {
       HMODULE dll = LoadLibraryW(L"dxcompiler.dll");
       return dll ? reinterpret_cast<DxcCreateInstanceProc>(GetProcAddress(dll, "DxcCreateInstance")) : nullptr;
 #else
-      // libdxcompiler.so beside the game (SPIR-V needs no dxil library).
-      const auto so = outrun::compat::HostPath((exe_folder() + L"/libdxcompiler.so").c_str());
+      // libdxcompiler beside the game (SPIR-V needs no dxil library).
+#if defined(__APPLE__)
+#define OUTRUN_DXC_LIBRARY "libdxcompiler.dylib"
+#else
+#define OUTRUN_DXC_LIBRARY "libdxcompiler.so"
+#endif
+      const auto so = outrun::compat::HostPath((exe_folder() + L"/" OUTRUN_DXC_LIBRARY).c_str());
       void* dll = dlopen(so.c_str(), RTLD_NOW | RTLD_LOCAL);
-      if (!dll) dll = dlopen("libdxcompiler.so", RTLD_NOW | RTLD_LOCAL);
+      if (!dll) dll = dlopen(OUTRUN_DXC_LIBRARY, RTLD_NOW | RTLD_LOCAL);
       return dll ? reinterpret_cast<DxcCreateInstanceProc>(dlsym(dll, "DxcCreateInstance")) : nullptr;
 #endif
     }();

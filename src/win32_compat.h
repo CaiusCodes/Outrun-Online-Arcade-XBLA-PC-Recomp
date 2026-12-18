@@ -18,7 +18,9 @@
 #else  // !_WIN32
 
 #include <SDL3/SDL.h>
+#include "posix_platform.h"
 #include <dlfcn.h>
+#include <pthread.h>
 #include <strings.h>
 #include <sys/resource.h>
 #include <time.h>
@@ -163,7 +165,15 @@ inline SHORT GetAsyncKeyState(int vk) {
 // The game window while it has keyboard focus, else none.
 inline HWND GetForegroundWindow() { return SDL_GetKeyboardFocus(); }
 inline DWORD GetCurrentProcessId() { return static_cast<DWORD>(getpid()); }
+#if defined(__APPLE__)
+inline DWORD GetCurrentThreadId() {
+  uint64_t tid = 0;
+  pthread_threadid_np(nullptr, &tid);
+  return static_cast<DWORD>(tid);
+}
+#else
 inline DWORD GetCurrentThreadId() { return static_cast<DWORD>(gettid()); }
+#endif
 inline DWORD GetWindowThreadProcessId(HWND hwnd, DWORD* pid) {
   if (pid) *pid = hwnd ? GetCurrentProcessId() : 0;
   return 0;
@@ -232,7 +242,13 @@ constexpr int THREAD_PRIORITY_LOWEST = -2, THREAD_PRIORITY_BELOW_NORMAL = -1, TH
 inline HANDLE GetCurrentThread() { return nullptr; }
 inline BOOL SetThreadPriority(HANDLE, int priority) {
   if (priority >= 0) return 1;
+#if defined(__APPLE__)
+  // macOS has no per-thread nice value (PRIO_PROCESS with a thread id is not
+  // one); the thread keeps its priority.
+  return 1;
+#else
   return setpriority(PRIO_PROCESS, id_t(gettid()), -priority * 2) == 0 ? 1 : 0;
+#endif
 }
 
 inline void Sleep(DWORD ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
@@ -248,8 +264,7 @@ inline void* GetProcAddress(HMODULE module, const char* name) { return dlsym(mod
 
 // The running executable's path (the module handle is ignored: always the exe).
 inline DWORD GetModuleFileNameW(void*, wchar_t* out, DWORD size) {
-  std::error_code ec;
-  const std::wstring p = std::filesystem::read_symlink("/proc/self/exe", ec).wstring();
+  const std::wstring p = outrun::posix::ExePath().wstring();
   if (!size) return 0;
   const DWORD n = static_cast<DWORD>(std::min<size_t>(p.size(), size - 1));
   std::wmemcpy(out, p.data(), n);

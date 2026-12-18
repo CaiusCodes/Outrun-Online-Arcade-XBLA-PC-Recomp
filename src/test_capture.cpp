@@ -4,6 +4,7 @@
 // as <exe folder>/screenshots/<name>.bmp. For runs where nobody can see the
 // screen (Steam Deck over SSH); GoldenEye's CAPTURE=<name> works the same way.
 #include "test_script.h"
+#include "posix_platform.h"
 
 #include <rex/graphics/graphics_system.h>
 #include <rex/logging.h>
@@ -30,8 +31,7 @@ static std::filesystem::path ExeFolder() {
   const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
   return std::filesystem::path(std::wstring(exe, exe + n)).parent_path();
 #else
-  std::error_code ec;
-  return std::filesystem::read_symlink("/proc/self/exe", ec).parent_path();
+  return outrun::posix::ExePath().parent_path();
 #endif
 }
 

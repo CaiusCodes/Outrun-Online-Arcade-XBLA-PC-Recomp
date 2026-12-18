@@ -359,10 +359,24 @@ inline bool HttpGet(const std::wstring& url, const std::wstring& agent, std::str
   for (auto& a : args) argv.push_back(a.data());
   argv.push_back(nullptr);
   int out[2];
+#if defined(__APPLE__)
+  // No pipe2 before macOS 26: a plain pipe, then close-on-exec on each end.
+  if (pipe(out) != 0) {
+    error = "networking could not start";
+    return false;
+  }
+  if (fcntl(out[0], F_SETFD, FD_CLOEXEC) < 0 || fcntl(out[1], F_SETFD, FD_CLOEXEC) < 0) {
+    close(out[0]);
+    close(out[1]);
+    error = "networking could not start";
+    return false;
+  }
+#else
   if (pipe2(out, O_CLOEXEC) != 0) {
     error = "networking could not start";
     return false;
   }
+#endif
   posix_spawn_file_actions_t actions;
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_adddup2(&actions, out[1], 1);

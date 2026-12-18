@@ -139,7 +139,11 @@ inline bool RegisterGpuPluginCvars() {
   // librexgpu-xenos.so sits beside the executable ($ORIGIN rpath).
   wchar_t exe[MAX_PATH] = {};
   if (!GetModuleFileNameW(nullptr, exe, MAX_PATH)) return false;
+#if defined(__APPLE__)
+  const auto plugin = std::filesystem::path(exe).parent_path() / "librexgpu-xenos.dylib";
+#else
   const auto plugin = std::filesystem::path(exe).parent_path() / "librexgpu-xenos.so";
+#endif
   return dlopen(plugin.c_str(), RTLD_NOW | RTLD_GLOBAL) != nullptr;
 #else
   wchar_t exe[MAX_PATH] = {};

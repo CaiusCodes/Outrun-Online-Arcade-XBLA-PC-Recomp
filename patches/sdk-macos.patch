@@ -1,0 +1,1922 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 542d345..c77b72b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -68,14 +68,21 @@ if(UNIX AND NOT APPLE)
+         "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}"
+     )
+     set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
++elseif(APPLE)
++    set(CMAKE_BUILD_RPATH_USE_ORIGIN ON)
++    set(CMAKE_MACOSX_RPATH ON)
++    list(APPEND CMAKE_INSTALL_RPATH
++        "@loader_path"
++        "@loader_path/../${CMAKE_INSTALL_LIBDIR}"
++    )
+ endif()
+ 
+ # Enforce Clang18 compiler
+-if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
++if(NOT CMAKE_CXX_COMPILER_ID MATCHES "^(Apple)?Clang$")
+     message(FATAL_ERROR "ReXGlue requires Clang compiler. Please set CMAKE_CXX_COMPILER to clang++")
+ endif()
+ 
+-if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS "18.0")
++if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "18.0")
+     message(FATAL_ERROR "ReXGlue requires Clang 18 or newer (found ${CMAKE_CXX_COMPILER_VERSION})")
+ endif()
+ 
+@@ -119,7 +126,7 @@ add_compile_options(
+ if(WIN32)
+     if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
+         set(REX_PLATFORM "win-amd64")
+-    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64")
++    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64|arm64")
+         set(REX_PLATFORM "win-arm64")
+     else()
+         message(FATAL_ERROR "Unsupported Windows architecture: ${CMAKE_SYSTEM_PROCESSOR}")
+@@ -128,12 +135,19 @@ if(WIN32)
+ elseif(UNIX AND NOT APPLE)
+     if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64")
+         set(REX_PLATFORM "linux-amd64")
+-    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64")
++    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64|arm64")
+         set(REX_PLATFORM "linux-arm64")
+     else()
+         set(REX_PLATFORM "linux-${CMAKE_SYSTEM_PROCESSOR}")
+     endif()
+     add_compile_definitions(REX_PLATFORM_LINUX=1)
++elseif(APPLE)
++    if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
++        set(REX_PLATFORM "mac-arm64")
++    else()
++        set(REX_PLATFORM "mac-amd64")
++    endif()
++    # platform.h defines REX_PLATFORM_MAC from TargetConditionals.h.
+ else()
+     message(FATAL_ERROR "Unsupported platform. ReXGlue supports Windows and Linux only.")
+ endif()
+@@ -206,6 +220,11 @@ add_compile_options(
+ 
+ include_directories(${REXGLUE_ROOT}/include)
+ 
++if(APPLE)
++    # SDK sources (not thirdparty): makecontext/swapcontext need _XOPEN_SOURCE
++    # on Darwin; _DARWIN_C_SOURCE keeps the BSD/Darwin APIs visible.
++    add_compile_definitions(_XOPEN_SOURCE=700 _DARWIN_C_SOURCE=1)
++endif()
+ add_subdirectory(src/core)
+ add_subdirectory(src/filesystem)
+ add_subdirectory(src/ui)
+diff --git a/cmake/rexglue_helpers.cmake b/cmake/rexglue_helpers.cmake
+index 3fc216a..22da8f2 100644
+--- a/cmake/rexglue_helpers.cmake
++++ b/cmake/rexglue_helpers.cmake
+@@ -19,7 +19,7 @@ function(rexglue_apply_target_settings target_name)
+         if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+             target_link_options(${target_name} PRIVATE -Wl,--no-relax)
+             target_compile_options(${target_name} PRIVATE -mcmodel=large)
+-        elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64")
++        elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|ARM64|arm64")
+             target_compile_options(${target_name} PRIVATE -march=armv8-a)
+         endif()
+     endif()
+@@ -58,6 +58,11 @@ function(rexglue_configure_target target_name)
+             INSTALL_RPATH "$ORIGIN"
+             BUILD_WITH_INSTALL_RPATH ON
+         )
++    elseif(APPLE)
++        set_target_properties(${target_name} PROPERTIES
++            INSTALL_RPATH "@loader_path"
++            BUILD_WITH_INSTALL_RPATH ON
++        )
+     endif()
+ 
+     rexglue_apply_target_settings(${target_name})
+@@ -145,6 +150,11 @@ function(rexglue_configure_module_target target_name)
+             INSTALL_RPATH "$ORIGIN"
+             BUILD_WITH_INSTALL_RPATH ON
+         )
++    elseif(APPLE)
++        set_target_properties(${target_name} PROPERTIES
++            INSTALL_RPATH "@loader_path"
++            BUILD_WITH_INSTALL_RPATH ON
++        )
+     endif()
+ 
+     rexglue_apply_target_settings(${target_name})
+diff --git a/include/rex/chrono/chrono.h b/include/rex/chrono/chrono.h
+index 8761cff..7e9e459 100644
+--- a/include/rex/chrono/chrono.h
++++ b/include/rex/chrono/chrono.h
+@@ -13,6 +13,7 @@
+ 
+ #include <atomic>
+ #include <chrono>
++#include <rex/chrono/clock_cast_compat.h>
+ #include <cstdint>
+ 
+ #include <rex/chrono/clock.h>
+diff --git a/include/rex/chrono/clock_cast_compat.h b/include/rex/chrono/clock_cast_compat.h
+new file mode 100644
+index 0000000..f17c3dc
+--- /dev/null
++++ b/include/rex/chrono/clock_cast_compat.h
+@@ -0,0 +1,33 @@
++/**
++ * ReXGlue macOS port (OutRun Online Arcade PC Recomp).
++ * Released under the BSD license - see LICENSE in the root for more details.
++ */
++#pragma once
++
++#include <chrono>
++
++// Apple's libc++ (macOS SDK) has no std::chrono::clock_time_conversion or
++// std::chrono::clock_cast (C++20). ReXGlue only converts between its own
++// clocks and steady_clock through explicit specializations, so the primary
++// template, the identity case and clock_cast are enough.
++#if defined(__APPLE__) && defined(_LIBCPP_VERSION) && !defined(REX_HAVE_STD_CLOCK_CAST)
++namespace std::chrono {
++
++template <class DestClock, class SourceClock>
++struct clock_time_conversion {};
++
++template <class Clock>
++struct clock_time_conversion<Clock, Clock> {
++  template <class Duration>
++  time_point<Clock, Duration> operator()(const time_point<Clock, Duration>& t) const {
++    return t;
++  }
++};
++
++template <class DestClock, class SourceClock, class Duration>
++auto clock_cast(const time_point<SourceClock, Duration>& t) {
++  return clock_time_conversion<DestClock, SourceClock>{}(t);
++}
++
++}  // namespace std::chrono
++#endif
+diff --git a/include/rex/graphics/pipeline/shader/spirv_translator.h b/include/rex/graphics/pipeline/shader/spirv_translator.h
+index c51ea54..bd01a78 100644
+--- a/include/rex/graphics/pipeline/shader/spirv_translator.h
++++ b/include/rex/graphics/pipeline/shader/spirv_translator.h
+@@ -941,6 +941,10 @@ class SpirvShaderTranslator : public ShaderTranslator {
+   uint32_t output_per_vertex_member_clip_distance_;
+   uint32_t output_per_vertex_member_cull_distance_;
+   spv::Id type_output_per_vertex_;
++  // Same members as gl_PerVertex, but a plain struct (no Block / BuiltIn), for
++  // function-local copies: SPIRV-Cross (MoltenVK) declares no type for the
++  // builtin block.
++  spv::Id type_rectangle_per_vertex_;
+   spv::Id output_per_vertex_;
+ 
+   // With fragment shader interlock, variables in the main function.
+diff --git a/include/rex/platform/dynlib.h b/include/rex/platform/dynlib.h
+index ff66c8f..a3fb667 100644
+--- a/include/rex/platform/dynlib.h
++++ b/include/rex/platform/dynlib.h
+@@ -65,6 +65,22 @@ inline constexpr const char* kVulkanLoader = "libvulkan.so.1";
+ inline constexpr const char* kRenderDoc = "librenderdoc.so";
+ inline constexpr const char* kSpirvToolsSdkPath = "bin/libSPIRV-Tools-shared.so";
+ 
++#elif REX_PLATFORM_MAC
++
++inline constexpr const char* kVulkanLoader = "libvulkan.1.dylib";
++inline constexpr const char* kVulkanLoaderCandidates[] = {
++    "@executable_path/libvulkan.1.dylib",
++    "@executable_path/../Frameworks/libvulkan.1.dylib",
++    "libvulkan.1.dylib",
++    "@executable_path/libMoltenVK.dylib",
++    "@executable_path/../Frameworks/libMoltenVK.dylib",
++    "libMoltenVK.dylib",
++    "/opt/homebrew/lib/libvulkan.1.dylib",
++    "/usr/local/lib/libvulkan.1.dylib",
++};
++inline constexpr const char* kRenderDoc = "librenderdoc.dylib";
++inline constexpr const char* kSpirvToolsSdkPath = "lib/libSPIRV-Tools-shared.dylib";
++
+ #else
+ #error No library names provided for the target platform.
+ #endif
+diff --git a/include/rex/platform/posix64_compat.h b/include/rex/platform/posix64_compat.h
+new file mode 100644
+index 0000000..ea6fb2e
+--- /dev/null
++++ b/include/rex/platform/posix64_compat.h
+@@ -0,0 +1,24 @@
++/**
++ * ReXGlue macOS port (OutRun Online Arcade PC Recomp).
++ * Released under the BSD license - see LICENSE in the root for more details.
++ */
++#pragma once
++
++// glibc's explicit 64-bit file API. On macOS off_t is always 64 bits and the
++// plain functions are the 64-bit ones. Include only from .cpp files, after
++// the system headers.
++#if defined(__APPLE__)
++#include <sys/types.h>
++using off64_t = off_t;
++#define fseeko64 fseeko
++#define ftello64 ftello
++#define ftruncate64 ftruncate
++#define lseek64 lseek
++#define mmap64 mmap
++#define stat64 stat
++#define fstat64 fstat
++#define lstat64 lstat
++#define open64 open
++#define pread64 pread
++#define pwrite64 pwrite
++#endif
+diff --git a/include/rex/system/xmemory.h b/include/rex/system/xmemory.h
+index 3c3969a..1216eaf 100644
+--- a/include/rex/system/xmemory.h
++++ b/include/rex/system/xmemory.h
+@@ -32,7 +32,9 @@ namespace rex::memory::detail {
+ /// The backing file maps the 0xE0 heap at a 0x1000-byte offset, but MapViewOfFileEx
+ /// rounds down to 64KB boundaries. Linux mmap handles 4KB offsets natively.
+ constexpr u32 PhysicalHostOffset([[maybe_unused]] u32 guest_addr) noexcept {
+-#if REX_PLATFORM_WIN32
++// Apple Silicon (16 KB pages) has the same offset; it must agree with
++// PhysicalHeap::Initialize and the generated REX_PHYS_HOST_OFFSET.
++#if REX_PLATFORM_WIN32 || (REX_PLATFORM_MAC && REX_ARCH_ARM64)
+   return (guest_addr >= 0xE0000000u) ? 0x1000u : 0u;
+ #else
+   return 0u;
+diff --git a/include/rex/system/xsocket.h b/include/rex/system/xsocket.h
+index 573db00..2f99d16 100644
+--- a/include/rex/system/xsocket.h
++++ b/include/rex/system/xsocket.h
+@@ -85,6 +85,18 @@ class XSocket : public XObject {
+  public:
+   static const XObject::Type kObjectType = XObject::Type::Socket;
+ 
++// macOS defines these as plain numeric macros (glibc as self-referencing
++// ones), which would rewrite the enumerators: keep them out of the way here.
++#pragma push_macro("AF_INET")
++#undef AF_INET
++#pragma push_macro("SOCK_STREAM")
++#undef SOCK_STREAM
++#pragma push_macro("SOCK_DGRAM")
++#undef SOCK_DGRAM
++#pragma push_macro("IPPROTO_TCP")
++#undef IPPROTO_TCP
++#pragma push_macro("IPPROTO_UDP")
++#undef IPPROTO_UDP
+   enum AddressFamily {
+     AF_INET = 2,
+   };
+@@ -103,6 +115,11 @@ class XSocket : public XObject {
+     // Format: [cbGameData][GameData(encrypted)][VoiceData(unencrypted)]
+     IPPROTO_VDP = 254,
+   };
++#pragma pop_macro("AF_INET")
++#pragma pop_macro("SOCK_STREAM")
++#pragma pop_macro("SOCK_DGRAM")
++#pragma pop_macro("IPPROTO_TCP")
++#pragma pop_macro("IPPROTO_UDP")
+ 
+   XSocket(KernelState* kernel_state);
+   ~XSocket();
+diff --git a/include/rex/system/xthread.h b/include/rex/system/xthread.h
+index c5f3de7..b1ea3a9 100644
+--- a/include/rex/system/xthread.h
++++ b/include/rex/system/xthread.h
+@@ -373,7 +373,7 @@ class XThread : public XObject {
+   uint32_t suspend_count();
+   X_STATUS Resume(uint32_t* out_suspend_count = nullptr);
+   X_STATUS Suspend(uint32_t* out_suspend_count = nullptr);
+-#if REX_PLATFORM_LINUX
++#if REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+   // Increment suspend count and block until another thread resumes us.
+   uint32_t SelfSuspend();
+ #endif
+@@ -425,7 +425,7 @@ class XThread : public XObject {
+ 
+   int32_t priority_ = 0;
+ 
+-#if REX_PLATFORM_LINUX
++#if REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+   std::mutex suspend_mutex_;
+   std::condition_variable suspend_cv_;
+ #endif
+diff --git a/include/rex/thread/fiber.h b/include/rex/thread/fiber.h
+index 64e70a7..1f71e2e 100644
+--- a/include/rex/thread/fiber.h
++++ b/include/rex/thread/fiber.h
+@@ -14,8 +14,14 @@
+ #include <rex/platform.h>
+ #include <cstddef>
+ 
+-#if REX_PLATFORM_LINUX || REX_PLATFORM_MAC
++#if REX_PLATFORM_MAC
++// Only the ucontext_t type is needed here; <ucontext.h> itself demands
++// _XOPEN_SOURCE on Darwin (fiber_posix.cpp is built with it).
++#include <sys/ucontext.h>
++#elif REX_PLATFORM_LINUX
+ #include <ucontext.h>
++#endif
++#if REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+ #include <cstdint>
+ #include <vector>
+ #endif
+@@ -51,7 +57,7 @@ struct Fiber {
+ #if REX_PLATFORM_WIN32
+   void* handle_ = nullptr;
+   bool is_thread_fiber_ = false;
+-#elif REX_PLATFORM_LINUX
++#elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+   ucontext_t context_{};
+   std::vector<uint8_t> stack_;
+   void (*entry_)(void*) = nullptr;
+diff --git a/include/rex/ui/surface.h b/include/rex/ui/surface.h
+index 567b649..dcdcf3c 100644
+--- a/include/rex/ui/surface.h
++++ b/include/rex/ui/surface.h
+@@ -34,6 +34,8 @@ class Surface {
+     kTypeIndex_XcbWindow,
+     // Windows.
+     kTypeIndex_Win32Hwnd,
++    // macOS (VK_EXT_metal_surface through MoltenVK).
++    kTypeIndex_MetalLayer,
+   };
+   using TypeFlags = uint32_t;
+   enum : TypeFlags {
+@@ -41,6 +43,7 @@ class Surface {
+     kTypeFlag_WaylandSurface = TypeFlags(1) << kTypeIndex_WaylandSurface,
+     kTypeFlag_XcbWindow = TypeFlags(1) << kTypeIndex_XcbWindow,
+     kTypeFlag_Win32Hwnd = TypeFlags(1) << kTypeIndex_Win32Hwnd,
++    kTypeFlag_MetalLayer = TypeFlags(1) << kTypeIndex_MetalLayer,
+   };
+ 
+   Surface(const Surface& surface) = delete;
+diff --git a/include/rex/ui/surface_mac.h b/include/rex/ui/surface_mac.h
+new file mode 100644
+index 0000000..1af8503
+--- /dev/null
++++ b/include/rex/ui/surface_mac.h
+@@ -0,0 +1,33 @@
++/**
++ * ReXGlue macOS port (OutRun Online Arcade PC Recomp).
++ * Released under the BSD license - see LICENSE in the root for more details.
++ */
++
++#pragma once
++
++#include <rex/ui/surface.h>
++
++struct SDL_Window;
++
++namespace rex {
++namespace ui {
++
++// A CAMetalLayer owned by an SDL_MetalView on the window's NSView. The layer
++// is kept as void* so that this header stays plain C++ (no Objective-C).
++class MetalLayerSurface final : public Surface {
++ public:
++  explicit MetalLayerSurface(void* metal_layer, SDL_Window* sdl_window)
++      : metal_layer_(metal_layer), sdl_window_(sdl_window) {}
++  TypeIndex GetType() const override { return kTypeIndex_MetalLayer; }
++  void* metal_layer() const { return metal_layer_; }
++
++ protected:
++  bool GetSizeImpl(uint32_t& width_out, uint32_t& height_out) const override;
++
++ private:
++  void* metal_layer_;
++  SDL_Window* sdl_window_;
++};
++
++}  // namespace ui
++}  // namespace rex
+diff --git a/include/rex/ui/vulkan/api.h b/include/rex/ui/vulkan/api.h
+index 4d0dd49..b56dbd2 100644
+--- a/include/rex/ui/vulkan/api.h
++++ b/include/rex/ui/vulkan/api.h
+@@ -44,6 +44,12 @@
+ #include <wayland-client.h>
+ #endif
+ 
++#if REX_PLATFORM_MAC
++#ifndef VK_USE_PLATFORM_METAL_EXT
++#define VK_USE_PLATFORM_METAL_EXT
++#endif
++#endif
++
+ #if REX_PLATFORM_WIN32
+ #ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+diff --git a/include/rex/ui/vulkan/functions/instance_ext_metal_surface.inc b/include/rex/ui/vulkan/functions/instance_ext_metal_surface.inc
+new file mode 100644
+index 0000000..08232bd
+--- /dev/null
++++ b/include/rex/ui/vulkan/functions/instance_ext_metal_surface.inc
+@@ -0,0 +1,2 @@
++// VK_EXT_metal_surface functions used in ReXGlue (macOS, MoltenVK).
++XE_UI_VULKAN_FUNCTION(vkCreateMetalSurfaceEXT)
+diff --git a/include/rex/ui/vulkan/instance.h b/include/rex/ui/vulkan/instance.h
+index 51db210..59f2ab4 100644
+--- a/include/rex/ui/vulkan/instance.h
++++ b/include/rex/ui/vulkan/instance.h
+@@ -70,6 +70,10 @@ class VulkanInstance {
+     // VK_KHR_win32_surface (#10)
+ #ifdef VK_USE_PLATFORM_WIN32_KHR
+ #include <rex/ui/vulkan/functions/instance_khr_win32_surface.inc>
++#endif
++    // VK_EXT_metal_surface (#218)
++#ifdef VK_USE_PLATFORM_METAL_EXT
++#include <rex/ui/vulkan/functions/instance_ext_metal_surface.inc>
+ #endif
+     // VK_KHR_get_physical_device_properties2 (#60, promoted to 1.1)
+ #include <rex/ui/vulkan/functions/instance_1_1_khr_get_physical_device_properties2.inc>
+@@ -98,6 +102,9 @@ class VulkanInstance {
+ #endif
+ #ifdef VK_USE_PLATFORM_WIN32_KHR
+     bool ext_KHR_win32_surface = false;  // #10
++#endif
++#ifdef VK_USE_PLATFORM_METAL_EXT
++    bool ext_EXT_metal_surface = false;  // #218
+ #endif
+     bool ext_1_1_KHR_get_physical_device_properties2 = false;  // #60
+     bool ext_EXT_debug_utils = false;                          // #129
+diff --git a/include/rex/ui/window_sdl.h b/include/rex/ui/window_sdl.h
+index adf9724..b612b63 100644
+--- a/include/rex/ui/window_sdl.h
++++ b/include/rex/ui/window_sdl.h
+@@ -78,6 +78,10 @@ class WindowSDL final : public Window {
+   void RearmCursorAutoHideTimer();
+ 
+   SDL_Window* sdl_window_ = nullptr;
++#if REX_PLATFORM_MAC
++  // SDL_MetalView: the CAMetalLayer that MoltenVK presents to.
++  void* metal_view_ = nullptr;
++#endif
+   SDL_WindowID sdl_window_id_ = 0;
+   std::atomic<bool> paint_pending_{false};
+   // Auto-hide cursor bookkeeping (CursorVisibility::kAutoHidden).
+diff --git a/resources/templates/codegen/init_h.inja b/resources/templates/codegen/init_h.inja
+index 8449a0b..af547d5 100644
+--- a/resources/templates/codegen/init_h.inja
++++ b/resources/templates/codegen/init_h.inja
+@@ -60,9 +60,18 @@ extern PPCFuncMapping PPCFuncMappings[];
+   REX_EXTERN(name);            \
+   REX_EXTERN(__imp__##name)
+ 
++#if defined(__APPLE__)
++// Mach-O has no symbol aliases: the overridable name is a weak function that
++// tail-calls the recompiled body (a REX_HOOK's strong definition still wins).
++#define DEFINE_REX_FUNC(name)                                              \
++  REX_EXTERN(__imp__##name);                                               \
++  extern "C" REX_WEAK_FUNC(name) { [[clang::musttail]] return __imp__##name(ctx, base); } \
++  REX_EXTERN(__imp__##name)
++#else
+ #define DEFINE_REX_FUNC(name)                                  \
+   __attribute__((alias("__imp__" #name))) REX_WEAK_FUNC(name); \
+   REX_EXTERN(__imp__##name)
++#endif
+ 
+ //=============================================================================
+ // Function Prologue
+@@ -102,7 +111,9 @@ extern PPCFuncMapping PPCFuncMappings[];
+ // Memory Access
+ //=============================================================================
+ 
+-#if REX_PLATFORM_WIN32
++// The 0xE0000000 view sits 4 KB further in where the host's allocation
++// granularity is above 4 KB: Windows (64 KB) and Apple Silicon (16 KB pages).
++#if REX_PLATFORM_WIN32 || (defined(__APPLE__) && defined(__aarch64__))
+ #define REX_PHYS_HOST_OFFSET(addr) (((u32)(addr) >= 0xE0000000u) ? 0x1000u : 0u)
+ #else
+ #define REX_PHYS_HOST_OFFSET(addr) 0u
+diff --git a/resources/templates/test/ppc_config_h.inja b/resources/templates/test/ppc_config_h.inja
+index f2c2d62..91ed883 100644
+--- a/resources/templates/test/ppc_config_h.inja
++++ b/resources/templates/test/ppc_config_h.inja
+@@ -55,12 +55,23 @@
+ #endif
+ 
+ #ifndef DEFINE_REX_FUNC
++#if defined(__APPLE__)
++// Mach-O has no symbol aliases: the overridable name is a weak function that
++// tail-calls the recompiled body (a REX_HOOK's strong definition still wins).
++#define DEFINE_REX_FUNC(name)                                              \
++  REX_EXTERN(__imp__##name);                                               \
++  extern "C" REX_WEAK_FUNC(name) { [[clang::musttail]] return __imp__##name(ctx, base); } \
++  REX_EXTERN(__imp__##name)
++#else
+ #define DEFINE_REX_FUNC(name)                                  \
+   __attribute__((alias("__imp__" #name))) REX_WEAK_FUNC(name); \
+   REX_EXTERN(__imp__##name)
+ #endif
++#endif
+ 
+-#if REX_PLATFORM_WIN32
++// The 0xE0000000 view sits 4 KB further in where the host's allocation
++// granularity is above 4 KB: Windows (64 KB) and Apple Silicon (16 KB pages).
++#if REX_PLATFORM_WIN32 || (defined(__APPLE__) && defined(__aarch64__))
+ #define REX_PHYS_HOST_OFFSET(addr) (((u32)(addr) >= 0xE0000000u) ? 0x1000u : 0u)
+ #else
+ #define REX_PHYS_HOST_OFFSET(addr) 0u
+diff --git a/src/core/CMakeLists.txt b/src/core/CMakeLists.txt
+index faa4847..1d41bd2 100644
+--- a/src/core/CMakeLists.txt
++++ b/src/core/CMakeLists.txt
+@@ -88,7 +88,12 @@ target_include_directories(rexcore PRIVATE
+     ${PROJECT_SOURCE_DIR}/thirdparty/cli11/include
+ )
+ 
+-if(UNIX)
++if(APPLE)
++    # makecontext/swapcontext (fibers) need _XOPEN_SOURCE on Darwin;
++    # _DARWIN_C_SOURCE keeps the rest of the BSD/Darwin APIs visible.
++    target_compile_definitions(rexcore PUBLIC _XOPEN_SOURCE=700 _DARWIN_C_SOURCE=1)
++    target_link_libraries(rexcore PRIVATE pthread dl)
++elseif(UNIX)
+     target_link_libraries(rexcore PRIVATE pthread rt dl)
+ endif()
+ 
+diff --git a/src/core/clock_posix.cpp b/src/core/clock_posix.cpp
+index 53b4462..08d67f6 100644
+--- a/src/core/clock_posix.cpp
++++ b/src/core/clock_posix.cpp
+@@ -17,13 +17,11 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
+ namespace rex::chrono {
+ 
+ uint64_t Clock::host_tick_frequency_platform() {
+-  timespec res;
+-  int error = clock_getres(CLOCK_MONOTONIC_RAW, &res);
+-  assert_zero(error);
+-  assert_zero(res.tv_sec);  // Sub second resolution is required.
+-
+-  // Convert nano seconds to hertz. Resolution is 1ns on most systems.
+-  return 1000000000ull / res.tv_nsec;
++  // host_tick_count_platform() counts nanoseconds whatever the clock's
++  // resolution, so the tick frequency is always 1 GHz. Deriving it from
++  // clock_getres() was only right where the resolution is 1 ns (Linux); macOS
++  // reports 42 ns, which made guest time run 42 times too fast.
++  return 1000000000ull;
+ }
+ 
+ uint64_t Clock::host_tick_count_platform() {
+diff --git a/src/core/exception_handler_posix.cpp b/src/core/exception_handler_posix.cpp
+index 8aced51..a65ebeb 100644
+--- a/src/core/exception_handler_posix.cpp
++++ b/src/core/exception_handler_posix.cpp
+@@ -30,6 +30,9 @@ namespace rex::arch {
+ bool signal_handlers_installed_ = false;
+ struct sigaction original_sigill_handler_;
+ struct sigaction original_sigsegv_handler_;
++#if REX_PLATFORM_MAC
++struct sigaction original_sigbus_handler_;
++#endif
+ 
+ // This can be as large as needed, but isn't often needed.
+ // As we will be sometimes firing many exceptions we want to avoid having to
+@@ -40,6 +43,134 @@ constexpr size_t kMaxHandlerCount = 8;
+ // Executed in order.
+ std::pair<ExceptionHandler::Handler, void*> handlers_[kMaxHandlerCount];
+ 
++#if REX_PLATFORM_MAC
++// macOS: uc_mcontext is a pointer to __darwin_mcontext64, with the general
++// registers in __ss, the SIMD registers in __ns and the fault state in __es.
++// Protection faults on shared (file) mappings arrive as SIGBUS there.
++static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
++                                     void* signal_context) {
++  auto* uc = reinterpret_cast<ucontext_t*>(signal_context);
++  auto* mc = uc->uc_mcontext;
++
++  HostThreadContext thread_context;
++#if REX_ARCH_ARM64
++  std::memcpy(thread_context.x, mc->__ss.__x, sizeof(mc->__ss.__x));  // x0-x28
++  thread_context.x[29] = mc->__ss.__fp;
++  thread_context.x[30] = mc->__ss.__lr;
++  thread_context.sp = mc->__ss.__sp;
++  thread_context.pc = mc->__ss.__pc;
++  thread_context.pstate = mc->__ss.__cpsr;
++  thread_context.fpsr = mc->__ns.__fpsr;
++  thread_context.fpcr = mc->__ns.__fpcr;
++  std::memcpy(thread_context.v, mc->__ns.__v, sizeof(thread_context.v));
++#elif REX_ARCH_AMD64
++  thread_context.rip = mc->__ss.__rip;
++  thread_context.eflags = uint32_t(mc->__ss.__rflags);
++  thread_context.rax = mc->__ss.__rax;
++  thread_context.rcx = mc->__ss.__rcx;
++  thread_context.rdx = mc->__ss.__rdx;
++  thread_context.rbx = mc->__ss.__rbx;
++  thread_context.rsp = mc->__ss.__rsp;
++  thread_context.rbp = mc->__ss.__rbp;
++  thread_context.rsi = mc->__ss.__rsi;
++  thread_context.rdi = mc->__ss.__rdi;
++  thread_context.r8 = mc->__ss.__r8;
++  thread_context.r9 = mc->__ss.__r9;
++  thread_context.r10 = mc->__ss.__r10;
++  thread_context.r11 = mc->__ss.__r11;
++  thread_context.r12 = mc->__ss.__r12;
++  thread_context.r13 = mc->__ss.__r13;
++  thread_context.r14 = mc->__ss.__r14;
++  thread_context.r15 = mc->__ss.__r15;
++  std::memcpy(thread_context.xmm_registers, &mc->__fs.__fpu_xmm0,
++              sizeof(thread_context.xmm_registers));
++#endif
++
++  Exception ex;
++  switch (signal_number) {
++    case SIGILL:
++      ex.InitializeIllegalInstruction(&thread_context);
++      break;
++    case SIGBUS:
++    case SIGSEGV: {
++      Exception::AccessViolationOperation access_violation_operation =
++          Exception::AccessViolationOperation::kUnknown;
++#if REX_ARCH_ARM64
++      const uint64_t esr = mc->__es.__esr;
++      if (((esr >> 26) & 0b111110) == 0b100100) {
++        access_violation_operation = (esr & (UINT64_C(1) << 6))
++                                         ? Exception::AccessViolationOperation::kWrite
++                                         : Exception::AccessViolationOperation::kRead;
++      } else {
++        bool instruction_is_store;
++        if (IsArm64LoadPrefetchStore(*reinterpret_cast<const uint32_t*>(mc->__ss.__pc),
++                                     instruction_is_store)) {
++          access_violation_operation = instruction_is_store
++                                           ? Exception::AccessViolationOperation::kWrite
++                                           : Exception::AccessViolationOperation::kRead;
++        }
++      }
++#elif REX_ARCH_AMD64
++      access_violation_operation = (mc->__es.__err & 2)
++                                       ? Exception::AccessViolationOperation::kWrite
++                                       : Exception::AccessViolationOperation::kRead;
++#endif
++      ex.InitializeAccessViolation(&thread_context,
++                                   reinterpret_cast<uint64_t>(signal_info->si_addr),
++                                   access_violation_operation);
++    } break;
++    default:
++      assert_unhandled_case(signal_number);
++  }
++
++  for (size_t i = 0; i < rex::countof(handlers_) && handlers_[i].first; ++i) {
++    if (handlers_[i].first(&ex, handlers_[i].second)) {
++      uint32_t modified_register_index;
++#if REX_ARCH_ARM64
++      uint32_t modified_x_registers_remaining = ex.modified_x_registers();
++      while (rex::bit_scan_forward(modified_x_registers_remaining, &modified_register_index)) {
++        modified_x_registers_remaining &= ~(UINT32_C(1) << modified_register_index);
++        const uint64_t value = thread_context.x[modified_register_index];
++        if (modified_register_index < 29) {
++          mc->__ss.__x[modified_register_index] = value;
++        } else if (modified_register_index == 29) {
++          mc->__ss.__fp = value;
++        } else {
++          mc->__ss.__lr = value;
++        }
++      }
++      mc->__ss.__sp = thread_context.sp;
++      mc->__ss.__pc = thread_context.pc;
++      mc->__ss.__cpsr = uint32_t(thread_context.pstate);
++      mc->__ns.__fpsr = thread_context.fpsr;
++      mc->__ns.__fpcr = thread_context.fpcr;
++      uint32_t modified_v_registers_remaining = ex.modified_v_registers();
++      while (rex::bit_scan_forward(modified_v_registers_remaining, &modified_register_index)) {
++        modified_v_registers_remaining &= ~(UINT32_C(1) << modified_register_index);
++        std::memcpy(&mc->__ns.__v[modified_register_index],
++                    &thread_context.v[modified_register_index], sizeof(vec128_t));
++      }
++#elif REX_ARCH_AMD64
++      mc->__ss.__rip = thread_context.rip;
++      mc->__ss.__rflags = thread_context.eflags;
++      uint64_t* const int_registers[] = {
++          &mc->__ss.__rax, &mc->__ss.__rcx, &mc->__ss.__rdx, &mc->__ss.__rbx,
++          &mc->__ss.__rsp, &mc->__ss.__rbp, &mc->__ss.__rsi, &mc->__ss.__rdi,
++          &mc->__ss.__r8,  &mc->__ss.__r9,  &mc->__ss.__r10, &mc->__ss.__r11,
++          &mc->__ss.__r12, &mc->__ss.__r13, &mc->__ss.__r14, &mc->__ss.__r15,
++      };
++      uint16_t modified_int_registers_remaining = ex.modified_int_registers();
++      while (rex::bit_scan_forward(modified_int_registers_remaining, &modified_register_index)) {
++        modified_int_registers_remaining &= ~(UINT16_C(1) << modified_register_index);
++        *int_registers[modified_register_index] =
++            thread_context.int_registers[modified_register_index];
++      }
++#endif
++      return;
++    }
++  }
++}
++#else  // !REX_PLATFORM_MAC
+ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
+                                      void* signal_context) {
+   mcontext_t& mcontext = reinterpret_cast<ucontext_t*>(signal_context)->uc_mcontext;
+@@ -207,6 +338,8 @@ static void ExceptionHandlerCallback(int signal_number, siginfo_t* signal_info,
+   }
+ }
+ 
++#endif  // REX_PLATFORM_MAC
++
+ void ExceptionHandler::Install(Handler fn, void* data) {
+   if (!signal_handlers_installed_) {
+     struct sigaction signal_handler;
+@@ -221,6 +354,11 @@ void ExceptionHandler::Install(Handler fn, void* data) {
+     if (sigaction(SIGSEGV, &signal_handler, &original_sigsegv_handler_) != 0) {
+       assert_always("Failed to install new SIGSEGV handler");
+     }
++#if REX_PLATFORM_MAC
++    if (sigaction(SIGBUS, &signal_handler, &original_sigbus_handler_) != 0) {
++      assert_always("Failed to install new SIGBUS handler");
++    }
++#endif
+     signal_handlers_installed_ = true;
+   }
+ 
+@@ -261,6 +399,11 @@ void ExceptionHandler::Uninstall(Handler fn, void* data) {
+       if (sigaction(SIGSEGV, &original_sigsegv_handler_, NULL) != 0) {
+         assert_always("Failed to restore original SIGSEGV handler");
+       }
++#if REX_PLATFORM_MAC
++      if (sigaction(SIGBUS, &original_sigbus_handler_, NULL) != 0) {
++        assert_always("Failed to restore original SIGBUS handler");
++      }
++#endif
+       signal_handlers_installed_ = false;
+     }
+   }
+diff --git a/src/core/filesystem_posix.cpp b/src/core/filesystem_posix.cpp
+index e932056..fff07fd 100644
+--- a/src/core/filesystem_posix.cpp
++++ b/src/core/filesystem_posix.cpp
+@@ -30,6 +30,7 @@
+ #include <ftw.h>
+ #include <libgen.h>
+ #include <pwd.h>
++#include <rex/platform/posix64_compat.h>
+ 
+ namespace rex {
+ 
+diff --git a/src/core/mapped_memory_posix.cpp b/src/core/mapped_memory_posix.cpp
+index 92c06c8..4541a85 100644
+--- a/src/core/mapped_memory_posix.cpp
++++ b/src/core/mapped_memory_posix.cpp
+@@ -19,6 +19,7 @@
+ #include <rex/filesystem.h>
+ #include <rex/memory/mapped_memory.h>
+ #include <rex/platform.h>
++#include <rex/platform/posix64_compat.h>
+ 
+ namespace rex::memory {
+ 
+diff --git a/src/core/memory_posix.cpp b/src/core/memory_posix.cpp
+index a2f6bd2..22805c2 100644
+--- a/src/core/memory_posix.cpp
++++ b/src/core/memory_posix.cpp
+@@ -26,6 +26,12 @@
+ #include <rex/platform.h>
+ #include <rex/string.h>
+ 
++#if REX_PLATFORM_MAC
++#include <atomic>
++#include <mach/mach.h>
++#include <mach/mach_vm.h>
++#endif
++
+ #if REX_PLATFORM_ANDROID
+ #include <string.h>
+ 
+@@ -82,7 +88,8 @@ void AndroidShutdown() {
+ #endif
+ 
+ size_t page_size() {
+-  return getpagesize();
++  // 16 KB on Apple Silicon, 4 KB on x86-64 and most Linux hosts.
++  return size_t(sysconf(_SC_PAGESIZE));
+ }
+ size_t allocation_granularity() {
+   return page_size();
+@@ -266,6 +273,90 @@ static PageAccess PermsToPageAccess(const char perms[5]) {
+ }  // namespace
+ #endif  // REX_PLATFORM_LINUX
+ 
++#if REX_PLATFORM_MAC
++namespace {
++
++// macOS has no /proc/self/maps; the kernel describes a region through
++// mach_vm_region. Regions with the same protection can be split or merged
++// differently than on Linux, which is fine for the queries below.
++struct MacRegion {
++  uintptr_t start = 0;
++  uintptr_t end = 0;
++  vm_prot_t protection = VM_PROT_NONE;
++};
++
++// Finds the region that contains addr (true), or reports that addr is in a
++// hole (false).
++static bool MacFindRegion(uintptr_t addr, MacRegion& out) {
++  mach_vm_address_t region_address = addr;
++  mach_vm_size_t region_size = 0;
++  vm_region_basic_info_data_64_t info;
++  mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
++  mach_port_t object_name = MACH_PORT_NULL;
++  kern_return_t kr = mach_vm_region(mach_task_self(), &region_address, &region_size,
++                                    VM_REGION_BASIC_INFO_64,
++                                    reinterpret_cast<vm_region_info_t>(&info), &count,
++                                    &object_name);
++  if (kr != KERN_SUCCESS) {
++    return false;
++  }
++  // mach_vm_region returns the next region at or after addr.
++  if (region_address > addr) {
++    return false;
++  }
++  out.start = uintptr_t(region_address);
++  out.end = uintptr_t(region_address + region_size);
++  out.protection = info.protection;
++  return out.start <= addr && addr < out.end;
++}
++
++static bool MacIsRangeFullyMapped(void* base_address, size_t length) {
++  if (!base_address || length == 0) return false;
++  uintptr_t cursor = reinterpret_cast<uintptr_t>(base_address);
++  const uintptr_t end = cursor + length;
++  if (end < cursor) return false;
++  while (cursor < end) {
++    MacRegion region;
++    if (!MacFindRegion(cursor, region)) return false;
++    cursor = region.end;
++  }
++  return true;
++}
++
++// Apple Silicon pages are 16 KB while the guest's are 4 KB: protection
++// changes can only cover whole host pages. Widening (commit, unprotect)
++// rounds the range out to host pages, which also opens the neighbouring guest
++// pages that share them; removing memory rounds in, so that it never takes a
++// neighbour's data with it.
++static void MacRoundOut(void*& base, size_t& length) {
++  const uintptr_t page = uintptr_t(sysconf(_SC_PAGESIZE));
++  const uintptr_t begin = reinterpret_cast<uintptr_t>(base) & ~(page - 1);
++  const uintptr_t end = (reinterpret_cast<uintptr_t>(base) + length + page - 1) & ~(page - 1);
++  base = reinterpret_cast<void*>(begin);
++  length = size_t(end - begin);
++}
++static bool MacRoundIn(void*& base, size_t& length) {
++  const uintptr_t page = uintptr_t(sysconf(_SC_PAGESIZE));
++  const uintptr_t begin = (reinterpret_cast<uintptr_t>(base) + page - 1) & ~(page - 1);
++  const uintptr_t end = (reinterpret_cast<uintptr_t>(base) + length) & ~(page - 1);
++  if (end <= begin) return false;
++  base = reinterpret_cast<void*>(begin);
++  length = size_t(end - begin);
++  return true;
++}
++
++static PageAccess MacProtToPageAccess(vm_prot_t prot) {
++  const bool r = (prot & VM_PROT_READ) != 0;
++  const bool w = (prot & VM_PROT_WRITE) != 0;
++  const bool x = (prot & VM_PROT_EXECUTE) != 0;
++  if (!r && !w && !x) return PageAccess::kNoAccess;
++  if (x) return w ? PageAccess::kExecuteReadWrite : PageAccess::kExecuteReadOnly;
++  return w ? PageAccess::kReadWrite : PageAccess::kReadOnly;
++}
++
++}  // namespace
++#endif  // REX_PLATFORM_MAC
++
+ void* AllocFixed(void* base_address, size_t length, AllocationType allocation_type,
+                  PageAccess access) {
+   // Emulates Windows VirtualAlloc behavior:
+@@ -299,6 +390,32 @@ void* AllocFixed(void* base_address, size_t length, AllocationType allocation_ty
+   }
+ #endif
+ 
++#if REX_PLATFORM_MAC
++  // No MAP_FIXED_NOREPLACE on macOS, and MAP_FIXED would silently replace a
++  // reservation. Ask for the address as a hint: the kernel honours it when the
++  // range is free; otherwise it is the "commit on existing reservation" path.
++  if (base_address) {
++    flags &= ~MAP_FIXED;
++    void* hinted = mmap(base_address, length, prot_initial, flags, -1, 0);
++    if (hinted == base_address) {
++      return hinted;
++    }
++    if (hinted != MAP_FAILED) {
++      munmap(hinted, length);
++    }
++    if (allocation_type == AllocationType::kCommit ||
++        allocation_type == AllocationType::kReserveCommit) {
++      void* host_base = base_address;
++      size_t host_length = length;
++      MacRoundOut(host_base, host_length);
++      if (MacIsRangeFullyMapped(host_base, host_length) &&
++          mprotect(host_base, host_length, static_cast<int>(prot_requested)) == 0) {
++        return base_address;
++      }
++    }
++    return nullptr;
++  }
++#endif
+   void* result = mmap(base_address, length, prot_initial, flags, -1, 0);
+   if (result != MAP_FAILED) {
+     return result;
+@@ -324,6 +441,11 @@ void* AllocFixed(void* base_address, size_t length, AllocationType allocation_ty
+ bool DeallocFixed(void* base_address, size_t length, DeallocationType deallocation_type) {
+   switch (deallocation_type) {
+     case DeallocationType::kDecommit: {
++#if REX_PLATFORM_MAC
++      if (!MacRoundIn(base_address, length)) {
++        return true;  // shares its host page with live guest pages: keep it
++      }
++#endif
+       // Decommit: remove access first, then release physical pages
+       if (mprotect(base_address, length, PROT_NONE) != 0) {
+         return false;
+@@ -334,6 +456,11 @@ bool DeallocFixed(void* base_address, size_t length, DeallocationType deallocati
+       return true;
+     }
+     case DeallocationType::kRelease: {
++#if REX_PLATFORM_MAC
++      if (!MacRoundIn(base_address, length)) {
++        return true;
++      }
++#endif
+       return munmap(base_address, length) == 0;
+     }
+     default:
+@@ -361,13 +488,34 @@ bool Protect(void* base_address, size_t length, PageAccess access, PageAccess* o
+     }
+   }
+ #endif
++#if REX_PLATFORM_MAC
++  if (out_old_access) {
++    MacRegion region;
++    if (MacFindRegion(reinterpret_cast<uintptr_t>(base_address), region)) {
++      *out_old_access = MacProtToPageAccess(region.protection);
++    }
++  }
++  // TODO(macOS): narrowing access on a 4 KB guest page also narrows the other
++  // three guest pages in its 16 KB host page (write watches, MMIO ranges).
++  MacRoundOut(base_address, length);
++#endif
+ 
+   uint32_t prot = ToPosixProtectFlags(access);
+   return mprotect(base_address, length, prot) == 0;
+ }
+ 
+ bool QueryProtect(void* base_address, size_t& length, PageAccess& access_out) {
+-#if !REX_PLATFORM_LINUX
++#if REX_PLATFORM_MAC
++  access_out = PageAccess::kNoAccess;
++  length = 0;
++  MacRegion region;
++  if (!MacFindRegion(reinterpret_cast<uintptr_t>(base_address), region)) {
++    return false;
++  }
++  length = size_t(region.end - reinterpret_cast<uintptr_t>(base_address));
++  access_out = MacProtToPageAccess(region.protection);
++  return true;
++#elif !REX_PLATFORM_LINUX
+   access_out = PageAccess::kNoAccess;
+   length = 0;
+   return false;
+@@ -432,12 +580,24 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+       return kFileMappingHandleInvalid;
+   }
+   oflag |= O_CREAT;
++#if REX_PLATFORM_MAC
++  // POSIX shared memory names are at most 31 characters on macOS (PSHMNAMLEN),
++  // and the name is dropped right after creation anyway: a short unique one.
++  static std::atomic<uint32_t> shm_counter{0};
++  oflag |= O_EXCL;
++  auto full_path = "/rex." + std::to_string(getpid()) + "." + std::to_string(shm_counter++);
++#else
+   auto full_path = MakeShmName(path);
++#endif
+   int ret = shm_open(full_path.c_str(), oflag, 0777);
+   if (ret < 0) {
+     return kFileMappingHandleInvalid;
+   }
++#if REX_PLATFORM_MAC
++  if (ftruncate(ret, static_cast<off_t>(length)) != 0) {
++#else
+   if (ftruncate64(ret, static_cast<off_t>(length)) != 0) {
++#endif
+     close(ret);
+     shm_unlink(full_path.c_str());
+     return kFileMappingHandleInvalid;
+@@ -453,7 +613,7 @@ FileMappingHandle CreateFileMappingHandle(const std::filesystem::path& path, siz
+ 
+ void CloseFileMappingHandle(FileMappingHandle handle, const std::filesystem::path& path) {
+   close(static_cast<int>(handle));
+-#if !REX_PLATFORM_ANDROID
++#if !REX_PLATFORM_ANDROID && !REX_PLATFORM_MAC
+   auto full_path = MakeShmName(path);
+   shm_unlink(full_path.c_str());
+ #endif
+@@ -477,7 +637,11 @@ void* MapFileView(FileMappingHandle handle, void* base_address, size_t length, P
+   }
+ 
+   uint32_t prot = ToPosixProtectFlags(access);
++#if REX_PLATFORM_MAC
++  void* result = mmap(base_address, length, prot, flags, static_cast<int>(handle),
++#else
+   void* result = mmap64(base_address, length, prot, flags, static_cast<int>(handle),
++#endif
+                         static_cast<off_t>(file_offset));
+   if (result == MAP_FAILED) {
+     return nullptr;
+diff --git a/src/core/threading_posix.cpp b/src/core/threading_posix.cpp
+index 06a6ecb..f5a678a 100644
+--- a/src/core/threading_posix.cpp
++++ b/src/core/threading_posix.cpp
+@@ -24,8 +24,15 @@ static_assert(REX_PLATFORM_LINUX || REX_PLATFORM_MAC, "This file is POSIX-only")
+ 
+ #include <pthread.h>
+ #include <semaphore.h>
++#if REX_PLATFORM_LINUX
+ #include <sys/eventfd.h>
++#endif
+ #include <sys/syscall.h>
++#if REX_PLATFORM_MAC
++#include <mach/mach.h>
++#include <mach/semaphore.h>
++#include <mach/task.h>
++#endif
+ #include <sys/time.h>
+ #include <sys/types.h>
+ #include <unistd.h>
+@@ -109,6 +116,25 @@ enum class SignalType {
+   k_Count
+ };
+ 
++#if REX_PLATFORM_MAC
++// macOS has no real-time signals: SIGUSR1 suspends, SIGUSR2 is the user
++// callback wakeup hint.
++int GetSystemSignal(SignalType num) {
++  switch (num) {
++    case SignalType::kThreadSuspend:
++      return SIGUSR1;
++    case SignalType::kThreadUserCallback:
++      return SIGUSR2;
++    default:
++      assert_always();
++      return SIGUSR2;
++  }
++}
++
++SignalType GetSystemSignalType(int num) {
++  return num == SIGUSR1 ? SignalType::kThreadSuspend : SignalType::kThreadUserCallback;
++}
++#else
+ int GetSystemSignal(SignalType num) {
+   auto result = SIGRTMIN + static_cast<int>(num);
+   assert_true(result < SIGRTMAX);
+@@ -118,6 +144,30 @@ int GetSystemSignal(SignalType num) {
+ SignalType GetSystemSignalType(int num) {
+   return static_cast<SignalType>(num - SIGRTMIN);
+ }
++#endif
++
++#if REX_PLATFORM_MAC
++// Unnamed POSIX semaphores (sem_init) are not implemented on macOS. A Mach
++// semaphore is a kernel trap, usable from the suspend signal handler.
++struct SuspendSemaphore {
++  semaphore_t sem = MACH_PORT_NULL;
++  void init() { semaphore_create(mach_task_self(), &sem, SYNC_POLICY_FIFO, 0); }
++  void post() { semaphore_signal(sem); }
++  int wait() {
++    kern_return_t kr;
++    do {
++      kr = semaphore_wait(sem);
++    } while (kr == KERN_ABORTED);
++    return kr == KERN_SUCCESS ? 0 : -1;
++  }
++  void destroy() {
++    if (sem != MACH_PORT_NULL) {
++      semaphore_destroy(mach_task_self(), sem);
++      sem = MACH_PORT_NULL;
++    }
++  }
++};
++#endif
+ 
+ std::array<std::atomic<bool>, static_cast<size_t>(SignalType::k_Count)> signal_handler_installed =
+     {};
+@@ -145,7 +195,13 @@ void EnableAffinityConfiguration() {}
+ // uint64_t ticks() { return mach_absolute_time(); }
+ 
+ uint32_t current_thread_system_id() {
++#if REX_PLATFORM_MAC
++  uint64_t tid = 0;
++  pthread_threadid_np(nullptr, &tid);
++  return static_cast<uint32_t>(tid);
++#else
+   return static_cast<uint32_t>(syscall(SYS_gettid));
++#endif
+ }
+ 
+ void MaybeYield() {
+@@ -586,7 +642,11 @@ class PosixCondition<Thread> : public PosixConditionBase {
+         exit_code_(0),
+         state_(State::kUninitialized),
+         suspend_count_(0) {
++#if REX_PLATFORM_MAC
++    suspend_sem_.init();
++#else
+     sem_init(&suspend_sem_, 0, 0);
++#endif
+ #if REX_PLATFORM_ANDROID
+     android_pre_api_26_name_[0] = '\0';
+ #endif
+@@ -600,7 +660,12 @@ class PosixCondition<Thread> : public PosixConditionBase {
+       pthread_attr_destroy(&attr);
+       return false;
+     }
++#if REX_PLATFORM_MAC
++    // SCHED_FIFO needs privileges on macOS; threads keep the default policy.
++    if (false) {
++#else
+     if (params.initial_priority != 0) {
++#endif
+       sched_param sched{};
+       sched.sched_priority = params.initial_priority + 1;
+       if (pthread_attr_setschedpolicy(&attr, SCHED_FIFO) != 0) {
+@@ -628,7 +693,11 @@ class PosixCondition<Thread> : public PosixConditionBase {
+         exit_code_(0),
+         state_(State::kRunning),
+         suspend_count_(0) {
++#if REX_PLATFORM_MAC
++    suspend_sem_.init();
++#else
+     sem_init(&suspend_sem_, 0, 0);
++#endif
+ #if REX_PLATFORM_ANDROID
+     android_pre_api_26_name_[0] = '\0';
+ #endif
+@@ -659,6 +728,13 @@ class PosixCondition<Thread> : public PosixConditionBase {
+         std::lock_guard<std::mutex> lock(android_pre_api_26_name_mutex_);
+         rex::string::copy_truncating(result.data(), android_pre_api_26_name_, result.size());
+       }
++#elif REX_PLATFORM_MAC
++      if (!mac_name_.empty()) {
++        return mac_name_;
++      }
++      if (pthread_getname_np(thread_, result.data(), result.size() - 1) != 0) {
++        result[0] = '\0';
++      }
+ #else
+       if (pthread_getname_np(thread_, result.data(), result.size() - 1) != 0) {
+         assert_always();
+@@ -672,7 +748,14 @@ class PosixCondition<Thread> : public PosixConditionBase {
+     WaitStarted();
+     std::unique_lock<std::mutex> lock(state_mutex_);
+     if (state_ != State::kUninitialized && state_ != State::kFinished) {
++#if REX_PLATFORM_MAC
++      mac_name_ = name;
++      if (pthread_equal(thread_, pthread_self())) {
++        pthread_setname_np(std::string(name).c_str());
++      }
++#else
+       pthread_setname_np(thread_, std::string(name).c_str());
++#endif
+ #if REX_PLATFORM_ANDROID
+       SetAndroidPreApi26Name(name);
+ #endif
+@@ -690,8 +773,28 @@ class PosixCondition<Thread> : public PosixConditionBase {
+   }
+ #endif
+ 
++#if REX_PLATFORM_MAC
++  uint32_t system_id() const {
++    uint64_t tid = 0;
++    pthread_threadid_np(thread_, &tid);
++    return static_cast<uint32_t>(tid);
++  }
++#else
+   uint32_t system_id() const { return static_cast<uint32_t>(thread_); }
++#endif
+ 
++#if REX_PLATFORM_MAC
++  // macOS has no thread affinity API (only affinity tags as hints).
++  uint64_t affinity_mask() {
++    WaitStarted();
++    return affinity_mask_;
++  }
++  void set_affinity_mask(uint64_t mask) {
++    WaitStarted();
++    affinity_mask_ = mask;
++  }
++  uint64_t affinity_mask_ = ~uint64_t(0);
++#else
+   uint64_t affinity_mask() {
+     WaitStarted();
+     cpu_set_t cpu_set;
+@@ -732,6 +835,7 @@ class PosixCondition<Thread> : public PosixConditionBase {
+     }
+ #endif
+   }
++#endif  // REX_PLATFORM_MAC
+ 
+   int priority() {
+     WaitStarted();
+@@ -787,6 +891,9 @@ class PosixCondition<Thread> : public PosixConditionBase {
+ #if REX_PLATFORM_ANDROID
+     int result = sigqueue(pthread_gettid_np(thread_),
+                           GetSystemSignal(SignalType::kThreadUserCallback), value);
++#elif REX_PLATFORM_MAC
++    (void)value;
++    int result = pthread_kill(thread_, GetSystemSignal(SignalType::kThreadUserCallback));
+ #else
+     int result = pthread_sigqueue(thread_, GetSystemSignal(SignalType::kThreadUserCallback), value);
+ #endif
+@@ -833,7 +940,11 @@ class PosixCondition<Thread> : public PosixConditionBase {
+     if (suspend_count_ == 0 && state_ == State::kSuspended) {
+       state_ = State::kRunning;
+       // Async-signal-safe wakeup for WaitSuspended() from signal handler path.
++#if REX_PLATFORM_MAC
++      suspend_sem_.post();
++#else
+       sem_post(&suspend_sem_);
++#endif
+     }
+     state_signal_.notify_all();
+     return true;
+@@ -910,10 +1021,14 @@ class PosixCondition<Thread> : public PosixConditionBase {
+ 
+   /// Uses sem_wait because it may be called from signal handler context.
+   void WaitSuspended() {
++#if REX_PLATFORM_MAC
++    suspend_sem_.wait();
++#else
+     int ret;
+     do {
+       ret = sem_wait(&suspend_sem_);
+     } while (ret == -1 && errno == EINTR);
++#endif
+   }
+ 
+   void* native_handle() const override { return reinterpret_cast<void*>(thread_); }
+@@ -925,14 +1040,23 @@ class PosixCondition<Thread> : public PosixConditionBase {
+     if (thread_) {
+       pthread_join(thread_, nullptr);
+     }
++#if REX_PLATFORM_MAC
++    suspend_sem_.destroy();
++#else
+     sem_destroy(&suspend_sem_);
++#endif
+   }
+   pthread_t thread_;
+   bool signaled_;
+   int exit_code_;
+   State state_;             // Protected by state_mutex_
+   uint32_t suspend_count_;  // Protected by state_mutex_
++#if REX_PLATFORM_MAC
++  SuspendSemaphore suspend_sem_;
++  std::string mac_name_;  // pthread_setname_np names only the calling thread there
++#else
+   sem_t suspend_sem_;
++#endif
+   mutable std::mutex state_mutex_;
+   mutable std::mutex callback_mutex_;
+   mutable std::condition_variable state_signal_;
+@@ -1400,7 +1524,11 @@ void Thread::Exit(int exit_code) {
+ }
+ 
+ void set_current_thread_name(const std::string_view name) {
++#if REX_PLATFORM_MAC
++  pthread_setname_np(std::string(name).c_str());
++#else
+   pthread_setname_np(pthread_self(), std::string(name).c_str());
++#endif
+ #if REX_PLATFORM_ANDROID
+   if (!android_pthread_getname_np_ && current_thread_) {
+     current_thread_->condition().SetAndroidPreApi26Name(name);
+diff --git a/src/graphics/graphics_system.cpp b/src/graphics/graphics_system.cpp
+index 714cff8..5c32b89 100644
+--- a/src/graphics/graphics_system.cpp
++++ b/src/graphics/graphics_system.cpp
+@@ -36,6 +36,12 @@
+ #include <rex/ui/window.h>
+ #include <rex/ui/windowed_app_context.h>
+ 
++#if REX_PLATFORM_MAC
++#include <mach/mach.h>
++#include <mach/mach_time.h>
++#include <mach/thread_policy.h>
++#endif
++
+ REXCVAR_DEFINE_BOOL(vblank_timing_log, false, "GPU/Diagnostics", "Log vblank, host present and guest frame spacing every 10 seconds");
+ REXCVAR_DEFINE_BOOL(outrun_live_resolution, false, "OutRun",
+     "Experimental GPU resource recreation on resolution change");
+@@ -180,6 +186,29 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
+   vsync_worker_running_ = true;
+   vsync_worker_thread_ = system::object_ref<system::XHostThread>(
+       new system::XHostThread(kernel_state_, 128 * 1024, 0, [this]() {
++#if REX_PLATFORM_MAC
++        {
++          // macOS coalesces ordinary sleeps by a few milliseconds, which made
++          // the guest vblank jitter by +-3 ms and frames miss display refreshes
++          // (micro stutter). A time-constraint thread is woken on time; this
++          // stands in for the SCHED_FIFO priority used on Linux.
++          mach_timebase_info_data_t timebase;
++          mach_timebase_info(&timebase);
++          auto ms_to_abs = [&](double ms) {
++            return uint32_t(ms * 1e6 * double(timebase.denom) / double(timebase.numer));
++          };
++          thread_time_constraint_policy_data_t policy;
++          policy.period = ms_to_abs(1000.0 / 60.0);
++          policy.computation = ms_to_abs(0.5);
++          policy.constraint = ms_to_abs(2.0);
++          policy.preemptible = 1;
++          if (thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY,
++                                reinterpret_cast<thread_policy_t>(&policy),
++                                THREAD_TIME_CONSTRAINT_POLICY_COUNT) != KERN_SUCCESS) {
++            REXGPU_WARN("GPU VSync: time-constraint thread policy was not applied");
++          }
++        }
++#endif
+         system::X_VIDEO_MODE video_mode;
+         kernel::xboxkrnl::VdQueryVideoMode(&video_mode);
+         const double base_refresh_hz = std::max(1.0, double(float(video_mode.refresh_rate)));
+@@ -244,7 +273,12 @@ X_STATUS GraphicsSystem::SetupGuestGpu(runtime::FunctionDispatcher* function_dis
+ #else
+             const uint64_t ns = std::max<uint64_t>(1000, uint64_t(double(sleep_ticks) * 1e9 / double(guest_tick_frequency)));
+             timespec ts{time_t(ns / 1000000000ull), long(ns % 1000000000ull)};
++#if REX_PLATFORM_MAC
++            // No clock_nanosleep on macOS; nanosleep is on the monotonic clock there.
++            while (nanosleep(&ts, &ts) == -1 && errno == EINTR) {}
++#else
+             while (clock_nanosleep(CLOCK_MONOTONIC, 0, &ts, &ts) == EINTR) {}
++#endif
+ #endif
+           } else rex::thread::MaybeYield();
+         }
+diff --git a/src/graphics/pipeline/shader/spirv_translator.cpp b/src/graphics/pipeline/shader/spirv_translator.cpp
+index c709705..fafc93c 100644
+--- a/src/graphics/pipeline/shader/spirv_translator.cpp
++++ b/src/graphics/pipeline/shader/spirv_translator.cpp
+@@ -128,6 +128,7 @@ void SpirvShaderTranslator::Reset() {
+   output_per_vertex_member_clip_distance_ = UINT32_MAX;
+   output_per_vertex_member_cull_distance_ = UINT32_MAX;
+   type_output_per_vertex_ = spv::NoResult;
++  type_rectangle_per_vertex_ = spv::NoResult;
+   output_per_vertex_ = spv::NoResult;
+   output_fragment_depth_ = spv::NoResult;
+   output_fragment_sample_mask_ = spv::NoResult;
+@@ -515,7 +516,7 @@ void SpirvShaderTranslator::StartTranslation() {
+           builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction, type_uint_,
+                                    "xe_var_rectangle_guest_vertex_index", const_uint_0_);
+       spv::Id type_rectangle_per_vertex_array =
+-          builder_->makeArrayType(type_output_per_vertex_, builder_->makeUintConstant(3), 0);
++          builder_->makeArrayType(type_rectangle_per_vertex_, builder_->makeUintConstant(3), 0);
+       var_main_rectangle_per_vertex_ =
+           builder_->createVariable(spv::NoPrecision, spv::StorageClassFunction,
+                                    type_rectangle_per_vertex_array, "xe_var_rectangle_per_vertex");
+@@ -694,12 +695,23 @@ std::vector<uint8_t> SpirvShaderTranslator::CompleteTranslation() {
+           builder_->createUnaryOp(spv::OpBitcast, type_int_, rectangle_guest_vertex_index);
+ 
+       // Store current iteration outputs.
+-      id_vector_temp_.clear();
+-      id_vector_temp_.push_back(rectangle_guest_vertex_index_int);
+-      builder_->createStore(
+-          builder_->createLoad(output_per_vertex_, spv::NoPrecision),
+-          builder_->createAccessChain(spv::StorageClassFunction, var_main_rectangle_per_vertex_,
+-                                      id_vector_temp_));
++      // Member by member: the local array uses a plain struct type, not the
++      // gl_PerVertex block type.
++      for (uint32_t member = 0; member < output_per_vertex_member_count_; ++member) {
++        id_vector_temp_.clear();
++        id_vector_temp_.push_back(builder_->makeIntConstant(int(member)));
++        spv::Id member_value = builder_->createLoad(
++            builder_->createAccessChain(spv::StorageClassOutput, output_per_vertex_,
++                                        id_vector_temp_),
++            spv::NoPrecision);
++        id_vector_temp_.clear();
++        id_vector_temp_.push_back(rectangle_guest_vertex_index_int);
++        id_vector_temp_.push_back(builder_->makeIntConstant(int(member)));
++        builder_->createStore(
++            member_value,
++            builder_->createAccessChain(spv::StorageClassFunction, var_main_rectangle_per_vertex_,
++                                        id_vector_temp_));
++      }
+       uint32_t interpolators_remaining = GetModificationInterpolatorMask();
+       uint32_t interpolator_index;
+       while (rex::bit_scan_forward(interpolators_remaining, &interpolator_index)) {
+@@ -883,6 +895,14 @@ std::vector<uint8_t> SpirvShaderTranslator::CompleteTranslation() {
+           main_switch_next_pc_phi_operands_.push_back(builder_->getBuildPoint()->getId());
+         }
+         builder_->createBranch(main_loop_continue_);
++        // The branch ends this block; give spv::Builder::If an unreachable
++        // block for the merge branch it adds, or the SPIR-V has two
++        // terminators in one block (invalid; MoltenVK/SPIRV-Cross rejects it).
++        {
++          spv::Block* post_continue = new spv::Block(builder_->getUniqueId(), *function_main_);
++          function_main_->addBlock(post_continue);
++          builder_->setBuildPoint(post_continue);
++        }
+       }
+       if_not_last_guest_vertex.makeBeginElse();
+       {
+@@ -1713,6 +1733,8 @@ void SpirvShaderTranslator::StartVertexOrTessEvalShaderBeforeMain() {
+   }
+   builder_->addDecoration(type_struct_per_vertex, spv::DecorationBlock);
+   type_output_per_vertex_ = type_struct_per_vertex;
++  type_rectangle_per_vertex_ =
++      builder_->makeStructType(struct_per_vertex_members, "XeRectanglePerVertex");
+   output_per_vertex_ = builder_->createVariable(spv::NoPrecision, spv::StorageClassOutput,
+                                                 type_struct_per_vertex, "");
+   builder_->addDecoration(output_per_vertex_, spv::DecorationInvariant);
+diff --git a/src/kernel/crt/heap.cpp b/src/kernel/crt/heap.cpp
+index 045fa8b..90f2987 100644
+--- a/src/kernel/crt/heap.cpp
++++ b/src/kernel/crt/heap.cpp
+@@ -318,7 +318,7 @@ HeapDiagnostics ReXHeap::GetDiagnosticsLocked() const {
+     diagnostics.capacity += d.capacity;
+     diagnostics.allocated += d.allocated;
+     diagnostics.peak_allocated += d.peak_allocated;
+-    diagnostics.peak_request_size = std::max(diagnostics.peak_request_size, d.peak_request_size);
++    diagnostics.peak_request_size = std::max<decltype(diagnostics.peak_request_size)>(diagnostics.peak_request_size, d.peak_request_size);
+     diagnostics.oom_count += d.oom_count;
+   }
+   return diagnostics;
+diff --git a/src/kernel/xam/xam_net.cpp b/src/kernel/xam/xam_net.cpp
+index cac3aeb..06818be 100644
+--- a/src/kernel/xam/xam_net.cpp
++++ b/src/kernel/xam/xam_net.cpp
+@@ -37,10 +37,11 @@
+ // NOTE: must be included last as it expects windows.h to already be included.
+ #define _WINSOCK_DEPRECATED_NO_WARNINGS  // inet_addr
+ #include <winsock2.h>                    // NOLINT(build/include_order)
+-#elif REX_PLATFORM_LINUX
++#elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+ #include <arpa/inet.h>
+ #include <netinet/in.h>
+ #include <netinet/ip.h>
++#include <sys/select.h>
+ #include <sys/socket.h>
+ #endif
+ 
+diff --git a/src/kernel/xboxkrnl/xboxkrnl_threading.cpp b/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
+index 6d0a629..57fd161 100644
+--- a/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
++++ b/src/kernel/xboxkrnl/xboxkrnl_threading.cpp
+@@ -226,7 +226,7 @@ u32 NtSuspendThread_entry(u32 handle, mapped_u32 suspend_count_ptr) {
+     }
+ 
+     REXKRNL_TRACE("[NtSuspendThread] handle={:08X} thread={}", uint32_t(handle), thread->name());
+-#if REX_PLATFORM_LINUX
++#if REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+     auto* current_thread = XThread::GetCurrentThread();
+     bool is_self_suspend = current_thread && current_thread == thread.get();
+     if (is_self_suspend) {
+diff --git a/src/system/gpu_plugin_loader.cpp b/src/system/gpu_plugin_loader.cpp
+index b60532f..497031f 100644
+--- a/src/system/gpu_plugin_loader.cpp
++++ b/src/system/gpu_plugin_loader.cpp
+@@ -38,6 +38,8 @@ std::string PluginFileName(std::string_view name) {
+   }
+ #if REX_PLATFORM_WIN32
+   return fmt::format("rexgpu-{}{}.dll", name, postfix);
++#elif REX_PLATFORM_MAC
++  return fmt::format("librexgpu-{}{}.dylib", name, postfix);
+ #else
+   return fmt::format("librexgpu-{}{}.so", name, postfix);
+ #endif
+diff --git a/src/system/xmemory.cpp b/src/system/xmemory.cpp
+index a90f9ec..34d3e7b 100644
+--- a/src/system/xmemory.cpp
++++ b/src/system/xmemory.cpp
+@@ -25,6 +25,10 @@
+ #include <rex/system/mmio_handler.h>
+ #include <rex/system/xmemory.h>
+ #include <rex/thread.h>
++#if REX_PLATFORM_MAC
++#include <mach/mach.h>
++#include <mach/mach_vm.h>
++#endif
+ 
+ // TODO(benvanik): move xbox.h out
+ #include <rex/system/xtypes.h>
+@@ -147,10 +151,22 @@ bool Memory::Initialize() {
+   mapping_base_ = 0;
+   for (size_t n = 32; n < 64; n++) {
+     auto mapping_base = reinterpret_cast<uint8_t*>(1ull << n);
++#if REX_PLATFORM_MAC
++    // MapFileView uses MAP_FIXED. First claim the entire contiguous range
++    // without VM_FLAGS_OVERWRITE so no live heap pages can be replaced.
++    if (n >= 48) break;
++    mach_vm_address_t address = reinterpret_cast<mach_vm_address_t>(mapping_base);
++    constexpr mach_vm_size_t span = 0x120000000ULL;
++    if (mach_vm_allocate(mach_task_self(), &address, span, VM_FLAGS_FIXED) != KERN_SUCCESS)
++      continue;
++#endif
+     if (!MapViews(mapping_base)) {
+       mapping_base_ = mapping_base;
+       break;
+     }
++#if REX_PLATFORM_MAC
++    mach_vm_deallocate(mach_task_self(), address, span);
++#endif
+   }
+   if (!mapping_base_) {
+     REXSYS_ERROR("Unable to find a continuous block in the 64bit address space.");
+@@ -303,7 +319,12 @@ int Memory::MapViews(uint8_t* mapping_base) {
+         rex::memory::PageAccess::kReadWrite, map_info[n].target_address & granularity_mask));
+     if (!views_.all_views[n]) {
+       // Failed, so bail and try again.
++#if REX_PLATFORM_MAC
++      // The caller releases the entire reservation, including partial views.
++      for (auto& view : views_.all_views) view = nullptr;
++#else
+       UnmapViews();
++#endif
+       return 1;
+     }
+   }
+diff --git a/src/system/xsocket.cpp b/src/system/xsocket.cpp
+index fcc336e..6abf04c 100644
+--- a/src/system/xsocket.cpp
++++ b/src/system/xsocket.cpp
+@@ -511,7 +511,7 @@ X_STATUS XSocket::Initialize(AddressFamily af, Type type, Protocol proto) {
+ 
+   if (proto == Protocol::IPPROTO_VDP) {
+     // VDP is a layer on top of UDP.
+-    proto = Protocol::IPPROTO_UDP;
++    proto = Protocol(17);  // IPPROTO_UDP (a macro on macOS)
+   }
+ 
+   native_handle_ = socket(af, type, proto);
+@@ -649,7 +649,7 @@ bool XSocket::RebindForNetplay() {
+     return true;
+   }
+   // VDP is the title's own layer on top of UDP, as in Initialize.
+-  const int proto = proto_ == Protocol::IPPROTO_VDP ? int(Protocol::IPPROTO_UDP) : int(proto_);
++  const int proto = proto_ == Protocol::IPPROTO_VDP ? 17 /* IPPROTO_UDP */ : int(proto_);
+   const uint64_t replacement = socket(AF_INET, SOCK_DGRAM, proto);
+   if (replacement == uint64_t(-1)) {
+     REXLOG_INFO("[net] could not open a replacement socket for port {}", requested_port_);
+diff --git a/src/system/xthread.cpp b/src/system/xthread.cpp
+index 81ca5b5..f479b14 100644
+--- a/src/system/xthread.cpp
++++ b/src/system/xthread.cpp
+@@ -938,7 +938,7 @@ X_STATUS XThread::Resume(uint32_t* out_suspend_count) {
+     *out_suspend_count = previous_suspend_count;
+   }
+   return thread_->Resume(&unused_host_suspend_count) ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
+-#elif REX_PLATFORM_LINUX
++#elif REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+   bool should_resume_host = false;
+   {
+     std::lock_guard<std::mutex> lock(suspend_mutex_);
+@@ -986,7 +986,7 @@ X_STATUS XThread::Suspend(uint32_t* out_suspend_count) {
+   return thread_->Suspend(&unused_host_suspend_count) ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
+ }
+ 
+-#if REX_PLATFORM_LINUX
++#if REX_PLATFORM_LINUX || REX_PLATFORM_MAC
+ uint32_t XThread::SelfSuspend() {
+   auto guest_thread = guest_object<X_KTHREAD>();
+   std::unique_lock<std::mutex> lock(suspend_mutex_);
+diff --git a/src/ui/CMakeLists.txt b/src/ui/CMakeLists.txt
+index a644dd5..2a8125f 100644
+--- a/src/ui/CMakeLists.txt
++++ b/src/ui/CMakeLists.txt
+@@ -67,6 +67,10 @@ if(WIN32)
+     set(REXUI_PLATFORM_SOURCES
+         surface_win.cpp
+     )
++elseif(APPLE)
++    set(REXUI_PLATFORM_SOURCES
++        surface_mac.cpp
++    )
+ else()
+     set(REXUI_PLATFORM_SOURCES
+         surface_gnulinux.cpp
+@@ -138,7 +142,9 @@ if(REXGLUE_USE_VULKAN)
+ endif()
+ 
+ # Platform-specific dependencies
+-if(NOT WIN32)
++if(APPLE)
++    target_link_libraries(rexui PUBLIC "-framework QuartzCore" "-framework Metal" "-framework Cocoa")
++elseif(NOT WIN32)
+     find_package(PkgConfig REQUIRED)
+     pkg_check_modules(X11_XCB REQUIRED x11-xcb)
+     # Required, not optional: vulkan/api.h pulls in <wayland-client.h> on every
+diff --git a/src/ui/renderdoc_api.cpp b/src/ui/renderdoc_api.cpp
+index 8ba5849..04136d9 100644
+--- a/src/ui/renderdoc_api.cpp
++++ b/src/ui/renderdoc_api.cpp
+@@ -23,6 +23,10 @@ std::unique_ptr<RenderDocAPI> RenderDocAPI::CreateIfConnected() {
+   std::unique_ptr<RenderDocAPI> renderdoc_api(new RenderDocAPI());
+ 
+   pRENDERDOC_GetAPI get_api = nullptr;
++#if REX_PLATFORM_MAC
++  // RenderDoc has no macOS build.
++  return nullptr;
++#endif
+ 
+   // Try to load the RenderDoc library. If RenderDoc is attached, the library
+   // should already be loaded into the process and this will increment the
+diff --git a/src/ui/surface_mac.cpp b/src/ui/surface_mac.cpp
+new file mode 100644
+index 0000000..68c39ff
+--- /dev/null
++++ b/src/ui/surface_mac.cpp
+@@ -0,0 +1,24 @@
++/**
++ * ReXGlue macOS port (OutRun Online Arcade PC Recomp).
++ * Released under the BSD license - see LICENSE in the root for more details.
++ */
++
++#include <SDL3/SDL.h>
++
++#include <rex/ui/surface_mac.h>
++
++namespace rex {
++namespace ui {
++
++bool MetalLayerSurface::GetSizeImpl(uint32_t& width_out, uint32_t& height_out) const {
++  int w = 0, h = 0;
++  if (!SDL_GetWindowSizeInPixels(sdl_window_, &w, &h) || w <= 0 || h <= 0) {
++    return false;
++  }
++  width_out = uint32_t(w);
++  height_out = uint32_t(h);
++  return true;
++}
++
++}  // namespace ui
++}  // namespace rex
+diff --git a/src/ui/vulkan/vulkan_device.cpp b/src/ui/vulkan/vulkan_device.cpp
+index 0f3148e..d93ac83 100644
+--- a/src/ui/vulkan/vulkan_device.cpp
++++ b/src/ui/vulkan/vulkan_device.cpp
+@@ -30,7 +30,13 @@ REXCVAR_DEFINE_BOOL(vulkan_require_vertex_pipeline_stores_and_atomics, true, "UI
+                     "Deprecated and ignored for parity; vertexPipelineStoresAndAtomics is always "
+                     "required for Vulkan GPU emulation")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+-REXCVAR_DEFINE_BOOL(vulkan_require_geometry_shader, true, "UI/Vulkan",
++// Metal (MoltenVK) has no geometry shaders; the fallback paths are the only way there.
++#if REX_PLATFORM_MAC
++#define REX_VULKAN_REQUIRE_GEOMETRY_SHADER_DEFAULT false
++#else
++#define REX_VULKAN_REQUIRE_GEOMETRY_SHADER_DEFAULT true
++#endif
++REXCVAR_DEFINE_BOOL(vulkan_require_geometry_shader, REX_VULKAN_REQUIRE_GEOMETRY_SHADER_DEFAULT, "UI/Vulkan",
+                     "Require geometryShader support for Vulkan GPU emulation (disable to allow "
+                     "fallback primitive emulation paths)")
+     .lifecycle(rex::cvar::Lifecycle::kInitOnly);
+diff --git a/src/ui/vulkan/vulkan_instance.cpp b/src/ui/vulkan/vulkan_instance.cpp
+index d87e13f..3d4e885 100644
+--- a/src/ui/vulkan/vulkan_instance.cpp
++++ b/src/ui/vulkan/vulkan_instance.cpp
+@@ -40,10 +40,27 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+   Functions& ifn = vulkan_instance->functions_;
+ 
+   bool functions_loaded = true;
++#if REX_PLATFORM_MAC
++  // The Khronos loader (with MoltenVK's ICD) beside the game or in the app
++  // bundle first, then MoltenVK on its own, then a Homebrew install.
++  bool loader_loaded = false;
++  for (const char* name : platform::lib_names::kVulkanLoaderCandidates) {
++    if (vulkan_instance->loader_.Load(name)) {
++      REXLOG_INFO("Vulkan: loaded {}", name);
++      loader_loaded = true;
++      break;
++    }
++  }
++  if (!loader_loaded) {
++    REXLOG_ERROR("Failed to load a Vulkan loader or MoltenVK");
++    return nullptr;
++  }
++#else
+   if (!vulkan_instance->loader_.Load(platform::lib_names::kVulkanLoader)) {
+     REXLOG_ERROR("Failed to load {}", platform::lib_names::kVulkanLoader);
+     return nullptr;
+   }
++#endif
+ #define XE_VULKAN_LOAD_LOADER_FUNCTION(name) \
+   functions_loaded &= (ifn.name = vulkan_instance->loader_.GetSymbol<PFN_##name>(#name)) != nullptr;
+   XE_VULKAN_LOAD_LOADER_FUNCTION(vkGetInstanceProcAddr);
+@@ -121,6 +138,11 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+     // #10.
+     requested_extensions.emplace("VK_KHR_win32_surface",
+                                  &vulkan_instance->extensions_.ext_KHR_win32_surface);
++#endif
++#ifdef VK_USE_PLATFORM_METAL_EXT
++    // #218.
++    requested_extensions.emplace("VK_EXT_metal_surface",
++                                 &vulkan_instance->extensions_.ext_EXT_metal_surface);
+ #endif
+   }
+ 
+@@ -389,6 +411,11 @@ std::unique_ptr<VulkanInstance> VulkanInstance::Create(const bool with_surface,
+   if (vulkan_instance->extensions_.ext_KHR_win32_surface) {
+ #include <rex/ui/vulkan/functions/instance_khr_win32_surface.inc>
+   }
++#endif
++#ifdef VK_USE_PLATFORM_METAL_EXT
++  if (vulkan_instance->extensions_.ext_EXT_metal_surface) {
++#include <rex/ui/vulkan/functions/instance_ext_metal_surface.inc>
++  }
+ #endif
+   if (vulkan_instance->extensions_.ext_KHR_surface) {
+ #include <rex/ui/vulkan/functions/instance_khr_surface.inc>
+diff --git a/src/ui/vulkan/vulkan_presenter.cpp b/src/ui/vulkan/vulkan_presenter.cpp
+index d295c95..cc3ea17 100644
+--- a/src/ui/vulkan/vulkan_presenter.cpp
++++ b/src/ui/vulkan/vulkan_presenter.cpp
+@@ -48,6 +48,9 @@
+ #if REX_PLATFORM_WIN32
+ #include <rex/ui/surface_win.h>
+ #endif
++#if REX_PLATFORM_MAC
++#include <rex/ui/surface_mac.h>
++#endif
+ 
+ REXCVAR_DEFINE_BOOL(present_render_pass_clear, true, "UI/Presenter",
+                     "Clear render pass during presentation");
+@@ -602,6 +605,11 @@ Surface::TypeFlags VulkanPresenter::GetSurfaceTypesSupportedByInstance(
+   if (instance_extensions.ext_KHR_win32_surface) {
+     type_flags |= Surface::kTypeFlag_Win32Hwnd;
+   }
++#endif
++#if REX_PLATFORM_MAC
++  if (instance_extensions.ext_EXT_metal_surface) {
++    type_flags |= Surface::kTypeFlag_MetalLayer;
++  }
+ #endif
+   return type_flags;
+ }
+@@ -1002,6 +1010,18 @@ VulkanPresenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(Surface& new_su
+         vulkan_surface_create_result = ifn.vkCreateWin32SurfaceKHR(
+             instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
+       } break;
++#endif
++#if REX_PLATFORM_MAC
++      case Surface::kTypeIndex_MetalLayer: {
++        auto& metal_surface = static_cast<const MetalLayerSurface&>(new_surface);
++        VkMetalSurfaceCreateInfoEXT surface_create_info;
++        surface_create_info.sType = VK_STRUCTURE_TYPE_METAL_SURFACE_CREATE_INFO_EXT;
++        surface_create_info.pNext = nullptr;
++        surface_create_info.flags = 0;
++        surface_create_info.pLayer = static_cast<const CAMetalLayer*>(metal_surface.metal_layer());
++        vulkan_surface_create_result = ifn.vkCreateMetalSurfaceEXT(
++            instance, &surface_create_info, nullptr, &paint_context_.vulkan_surface);
++      } break;
+ #endif
+       default:
+         assert_unhandled_case(surface_type);
+diff --git a/src/ui/window_sdl.cpp b/src/ui/window_sdl.cpp
+index f58008f..f184b68 100644
+--- a/src/ui/window_sdl.cpp
++++ b/src/ui/window_sdl.cpp
+@@ -29,6 +29,8 @@
+ 
+ #if REX_PLATFORM_WIN32
+ #include <rex/ui/surface_win.h>
++#elif REX_PLATFORM_MAC
++#include <rex/ui/surface_mac.h>
+ #else
+ #include <X11/Xlib-xcb.h>
+ #include <rex/ui/surface_gnulinux.h>
+@@ -130,6 +132,9 @@ WindowSDL::~WindowSDL() {
+ bool WindowSDL::OpenImpl() {
+   // SDL window coordinates are physical pixels on Windows and X11.
+   SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN;
++#if REX_PLATFORM_MAC
++  flags |= SDL_WINDOW_METAL;
++#endif
+   sdl_window_ = SDL_CreateWindow(GetTitle().c_str(), int(SizeToPhysical(GetDesiredLogicalWidth())),
+                                  int(SizeToPhysical(GetDesiredLogicalHeight())), flags);
+   if (!sdl_window_) {
+@@ -203,6 +208,12 @@ void WindowSDL::DestroySDLWindow() {
+   }
+   if (sdl_window_) {
+     sdl_app_context().UnregisterWindow(sdl_window_id_);
++#if REX_PLATFORM_MAC
++    if (metal_view_) {
++      SDL_Metal_DestroyView(static_cast<SDL_MetalView>(metal_view_));
++      metal_view_ = nullptr;
++    }
++#endif
+     SDL_DestroyWindow(sdl_window_);
+     sdl_window_ = nullptr;
+     sdl_window_id_ = 0;
+@@ -396,6 +407,20 @@ std::unique_ptr<Surface> WindowSDL::CreateSurfaceImpl(Surface::TypeFlags allowed
+       return std::make_unique<Win32HwndSurface>(hinstance, hwnd);
+     }
+   }
++#elif REX_PLATFORM_MAC
++  (void)props;
++  if (allowed_types & Surface::kTypeFlag_MetalLayer) {
++    // One Metal view per window, kept until the window is destroyed (SDL
++    // destroys its views with the window).
++    if (!metal_view_) {
++      metal_view_ = SDL_Metal_CreateView(sdl_window_);
++    }
++    if (metal_view_) {
++      if (void* layer = SDL_Metal_GetLayer(static_cast<SDL_MetalView>(metal_view_))) {
++        return std::make_unique<MetalLayerSurface>(layer, sdl_window_);
++      }
++    }
++  }
+ #else
+   if (allowed_types & Surface::kTypeFlag_WaylandSurface) {
+     auto* wl_display_ptr = static_cast<struct wl_display*>(
+diff --git a/src/ui/windowed_app_context_sdl.cpp b/src/ui/windowed_app_context_sdl.cpp
+index b0fbbe8..f9b8a13 100644
+--- a/src/ui/windowed_app_context_sdl.cpp
++++ b/src/ui/windowed_app_context_sdl.cpp
+@@ -32,7 +32,7 @@ SDLWindowedAppContext::~SDLWindowedAppContext() {
+ }
+ 
+ bool SDLWindowedAppContext::Initialize() {
+-#if !REX_PLATFORM_WIN32
++#if !REX_PLATFORM_WIN32 && !REX_PLATFORM_MAC
+   // The Surface types the presenters consume are Win32Hwnd and XcbWindow;
+   // force X11 so an xcb connection is retrievable (there is no Wayland
+   // surface type).
+diff --git a/src/ui/windowed_app_main_sdl.cpp b/src/ui/windowed_app_main_sdl.cpp
+index 77bb1dc..7c94a2a 100644
+--- a/src/ui/windowed_app_main_sdl.cpp
++++ b/src/ui/windowed_app_main_sdl.cpp
+@@ -11,6 +11,7 @@
+ 
+ #include <algorithm>
+ #include <cstdlib>
++#include <cstring>
+ #include <map>
+ #include <memory>
+ #include <string>
+@@ -126,7 +127,29 @@ int WINAPI wWinMain(HINSTANCE hinstance, HINSTANCE hinstance_prev, LPWSTR comman
+ 
+ #else
+ 
++#if REX_PLATFORM_MAC
++#include <mach-o/dyld.h>
++#include <unistd.h>
++#include <climits>
++#include <cstdint>
++#endif
++
+ int main(int argc, char* argv[]) {
++#if REX_PLATFORM_MAC
++  // Finder and `open` start apps with "/" as the working directory; the app
++  // keeps its data and logs next to its executable, so start there.
++  {
++    char raw[PATH_MAX];
++    uint32_t size = sizeof(raw);
++    char real[PATH_MAX];
++    if (_NSGetExecutablePath(raw, &size) == 0 && realpath(raw, real)) {
++      if (char* slash = strrchr(real, '/')) {
++        *slash = '\0';
++        chdir(real);
++      }
++    }
++  }
++#endif
+   return RunWindowedApp(argc, argv);
+ }
+ 
+diff --git a/thirdparty/CMakeLists.txt b/thirdparty/CMakeLists.txt
+index 62d758b..d553611 100644
+--- a/thirdparty/CMakeLists.txt
++++ b/thirdparty/CMakeLists.txt
+@@ -8,7 +8,7 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+ if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+     set(IS_ARM64 FALSE)
+     set(IS_X86_64 TRUE)
+-elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|ARM64)$")
++elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|ARM64|arm64)$")
+     set(IS_ARM64 TRUE)
+     set(IS_X86_64 FALSE)
+ else()
+@@ -263,10 +263,15 @@ set(SDL_OPENGLES OFF CACHE BOOL "" FORCE)
+ # OutRun (Linux): Plume makes its Vulkan surface through SDL, which needs SDL_VULKAN.
+ if(UNIX AND NOT APPLE)
+     set(SDL_VULKAN ON CACHE BOOL "" FORCE)
++    set(SDL_METAL OFF CACHE BOOL "" FORCE)
++elseif(APPLE)
++    # macOS: Vulkan goes through MoltenVK on a CAMetalLayer made by SDL.
++    set(SDL_VULKAN ON CACHE BOOL "" FORCE)
++    set(SDL_METAL ON CACHE BOOL "" FORCE)
+ else()
+     set(SDL_VULKAN OFF CACHE BOOL "" FORCE)
++    set(SDL_METAL OFF CACHE BOOL "" FORCE)
+ endif()
+-set(SDL_METAL OFF CACHE BOOL "" FORCE)
+ 
+ # Disable dummy drivers
+ set(SDL_DISKAUDIO OFF CACHE BOOL "" FORCE)
+diff --git a/thirdparty/renderdoc/renderdoc_app.h b/thirdparty/renderdoc/renderdoc_app.h
+index da323e9..1c48bba 100644
+--- a/thirdparty/renderdoc/renderdoc_app.h
++++ b/thirdparty/renderdoc/renderdoc_app.h
+@@ -30,7 +30,7 @@
+ 
+ #if defined(WIN32) || defined(_WIN32)
+ 	#define RENDERDOC_CC __cdecl
+-#elif defined(__linux__)
++#elif defined(__linux__) || defined(__APPLE__)
+ 	#define RENDERDOC_CC
+ #else
+ 	#error "Unknown platform"

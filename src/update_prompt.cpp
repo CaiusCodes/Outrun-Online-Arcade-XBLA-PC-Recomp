@@ -23,6 +23,7 @@
 // menus get no input (pointer::inputHeld), and it is held until the answering
 // press is released.
 #include "update_prompt.h"
+#include "posix_platform.h"
 #include "keyboard_prompt.h"
 #include "menu_footer.h"
 #include "menu_pointer.h"
@@ -124,7 +125,7 @@ bool StartLauncher(const wchar_t* argument, std::string& error) {
     return false;
   }
   std::error_code ec;
-  const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec);
+  const auto exe = outrun::posix::ExePath();
   const auto root = exe.parent_path().parent_path();
   const auto script = root / "OutRun Online Arcade.sh";
   if (ec || !std::filesystem::is_regular_file(script, ec)) {
@@ -137,10 +138,8 @@ bool StartLauncher(const wchar_t* argument, std::string& error) {
   }
   std::vector<std::string> args = {script.string(), "--update"};
   {
-    std::ifstream in("/proc/self/cmdline", std::ios::binary);
-    std::string arg;
-    for (bool first = true; std::getline(in, arg, char(0)); first = false)
-      if (!first) args.push_back(arg);
+    const auto command_line = outrun::posix::CommandLine();
+    for (size_t i = 1; i < command_line.size(); ++i) args.push_back(command_line[i]);
   }
   std::vector<char*> argv;
   for (auto& a : args) argv.push_back(a.data());
