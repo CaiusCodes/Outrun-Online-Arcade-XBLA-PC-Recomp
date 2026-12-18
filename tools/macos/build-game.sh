@@ -13,7 +13,7 @@ if [ ! -f "$B/build.ninja" ] || [ "$1" = reconfigure ]; then
     -DCMAKE_C_COMPILER="$LLVM/bin/clang" -DCMAKE_CXX_COMPILER="$LLVM/bin/clang++" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-26.0}" \
     -DOUTRUN_SDK_PREFIX="$ROOT/out/sdk-install" -DBUILD_TESTING=OFF \
-    -DOUTRUN_NATIVE_RENDERER=OFF ${EXTRA}
+    -DOUTRUN_NATIVE_RENDERER=ON ${EXTRA}
 fi
 echo "== build $(date)"
 cmake --build "$B" --parallel "${JOBS:-$(sysctl -n hw.ncpu)}" --target outrun

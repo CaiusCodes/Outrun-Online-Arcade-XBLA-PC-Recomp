@@ -68,6 +68,9 @@ Game:
   for the key glyphs, and `nanosleep` with a 2 ms spin in the frame pacer (no
   `clock_nanosleep`; macOS coalesces sleeps). Fetch Plume and XenosRecomp as
   `tools/Get-NativeRendererDeps.ps1` does (same commits and patches).
+- SDK: the guest address range is reserved with `mach_vm_allocate` before the
+  views are mapped with `MAP_FIXED`, so they cannot replace live heap pages
+  (startup crash on an M1; fix from FernoArcade's fork).
 - SDK: the vsync thread runs with `THREAD_TIME_CONSTRAINT_POLICY` (ordinary
   sleeps woke up to 3 ms late: SD 1.6 ms → 0.01 ms), and
   `vulkan_require_geometry_shader` defaults to false on macOS.
