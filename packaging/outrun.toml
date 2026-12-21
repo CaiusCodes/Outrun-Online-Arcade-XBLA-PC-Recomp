@@ -48,6 +48,10 @@ gpu_perf_stats = false
 # and blocks them with the classic Xenos renderer (where they popped); on / off force it.
 outrun_audio_steering_loops = "auto"
 outrun_audio_initial_volume = true
+# XMA start latency off: holding a new voice's first decode stalled the game's
+# audio thread 30-125 ms whenever cornering started several loops at once,
+# cutting all sound (music included). 6000 restores the 0.9.0 hold.
+xma_start_latency_us = 0
 
 # LAN hosting and discovery work inside Multiplayer. Empty addresses are automatic.
 # Do not ship a development player's saved name or loopback test addresses.

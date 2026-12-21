@@ -21,7 +21,7 @@ index d36dc6f..19ba6b3 100644
  // Credits for most of this code goes to:
  // https://github.com/koolkdev/libertyv/blob/master/libav_wrapper/xma2dec.c
  
-+REXCVAR_DEFINE_UINT32(xma_start_latency_us, 6000, "Audio",
++REXCVAR_DEFINE_UINT32(xma_start_latency_us, 0, "Audio",
 +                      "Microseconds a freshly cleared XMA context waits before its first decode, "
 +                      "as on the Xbox 360 (0 = decode at once)");
 +

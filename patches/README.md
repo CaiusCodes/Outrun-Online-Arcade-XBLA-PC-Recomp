@@ -1,7 +1,8 @@
 # Outrun SDK source patches
 
 `xma-start-latency.patch` (28 November 2026) adds the runtime cvar
-`xma_start_latency_us` (default 6000, 0 = old behaviour). On an Xbox 360 a
+`xma_start_latency_us` (default 0 since 21 December 2026, see below; 6000 = the
+original hold). On an Xbox 360 a
 freshly cleared XMA context gives its first audio a few milliseconds late.
 OutRun starts some voices loud and turns them down a frame later, so with
 instant decode that first loud frame is heard as a small pop (passing
@@ -18,6 +19,16 @@ rebuild to the linked objects (identical apart from the COFF time stamp),
 then replaces only xma_context.cpp.obj and xma_decoder.cpp.obj, keeps the
 wmapro_flush raw-XMA decoder object and checks the new DLL's decoder still
 points at wmapro_flush. Output out/xma-latency-runtime-20261128.
+
+21 December 2026: the default is now 0. The inline decode on a context kick
+skips a context that is still holding, so the game's audio thread waits for
+the worker sweep, which re-polls with a 1 ms timeout (about 15.6 ms at the
+default Windows timer resolution). Cornering starts 4 to 6 loops at once
+(groups 3, 4 and 5, about 30 starts a second), and a player capture
+(outrun_audio_capture, 44 s, Ryzen 9 3900X, 60 FPS) showed 15 submission
+stalls of 31 to 125 ms (0.84 s behind in total) at those starts: every sound,
+music included, cut out while the PCM itself had no silent block. With
+xma_start_latency_us = 0 the same route gave 0 stalls and no audible cuts.
 
 `ffmpeg-xmaframes-reset.patch` registers the missing raw-XMA codec reset
 callback in the pinned FFmpeg submodule. The runtime already requests a
