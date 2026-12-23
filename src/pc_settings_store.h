@@ -5,7 +5,7 @@
 #include <string>
 
 namespace outrun::pc_menu {
-using SettingsValues = std::array<unsigned, 18>; // fullscreen, render scale index, FPS, output size, spatial filter;
+using SettingsValues = std::array<unsigned, 18>; // fullscreen, render scale (kRenderScale*), FPS, output size, spatial filter;
                                                 // next launch: aspect (0 Auto, 1 4:3, 2 16:9, 3 16:10, 4 21:9,
                                                 // 5 32:9), renderer (0 Plume, 1 Classic; read from older
                                                 // files, never saved: outrun.toml's gpu_native), API (0 Direct3D 12, 1 Vulkan);
@@ -17,6 +17,12 @@ using SettingsValues = std::array<unsigned, 18>; // fullscreen, render scale ind
                                                 // HUD Position (0 screen edges, 1 centred 16:9; pause menu);
                                                 // Reflections (0 Original, 1 High, 2 Ultra; pause menu);
                                                 // V-Sync (0 Off, 1 On; the SDK's vsync cvar, live)
+// Render Scale values: 0-2 are 1x-3x (resolution_scale), 3-5 are 25, 50 and 75 % (outrun_render_percent, saved
+// only then, with resolution_scale 1: other files read as before).
+inline constexpr unsigned kRenderScaleValues = 6;
+inline constexpr unsigned kRenderPercents[] = {25, 50, 75};
+// The menu row runs from the smallest to the largest (25 % ... 3x): its position for a value, and back.
+constexpr unsigned RenderScaleChoice(unsigned v) { return (v + 3) % kRenderScaleValues; }
 // Values when a key is absent (older files): 4x filtering and anti-aliasing, normal contrast.
 SettingsValues DefaultSettings();
 // Frame Rate rows as outrun_frame_rate takes them (0 Unlimited, 1 the screen's refresh rate).

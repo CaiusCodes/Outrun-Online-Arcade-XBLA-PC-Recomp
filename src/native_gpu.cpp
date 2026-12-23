@@ -47,6 +47,12 @@
 #include "ultrawide.h"
 
 #include <algorithm>
+#if defined(__linux__) && defined(__aarch64__)
+#include <sched.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include <bit>
 #include <condition_variable>
 #include <deque>
@@ -262,6 +268,23 @@ REXCVAR_DEFINE_INT32(outrun_reflection_update, 6, "OutRun/Graphics",
                      "(the whole cube every 2 frames), 2 = a third, 1 = a sixth. Native renderer at Frame Rate 60 "
                      "only (above 60 every picture redraws all six)")
     .range(1, 6);
+REXCVAR_DEFINE_INT32(outrun_reflection_every, 1, "OutRun/Graphics",
+                     "Redraw car reflection faces (outrun_reflection_update of them) only every this many game frames "
+                     "(1 = every frame). For slow CPUs. Native renderer at Frame Rate 60 only")
+    .range(1, 8);
+REXCVAR_DEFINE_INT32(outrun_render_percent, 0, "OutRun/Graphics",
+                     "Render Scale below 1x, at the next launch: the 3D picture's size in percent of the game's own "
+                     "(25-100; 0 = resolution_scale). The menu offers 25, 50 and 75. Known problem: at 37.5 and 40 the "
+                     "tyre smoke came out as rectangular blocks (Adreno 612; cause not found)")
+    .range(0, 100);
+REXCVAR_DEFINE_INT32(gpu_native_trust_static, 0, "GPU",
+                     "For slow CPUs: vertex and index data that stayed the same for 30 checks running is hashed against "
+                     "the game's memory only every this many frames (0 or 1 = at every draw). Data that changes after "
+                     "that long can be shown up to this many frames late")
+    .range(0, 64);
+REXCVAR_DEFINE_BOOL(outrun_big_little, false, "OutRun/Graphics",
+                    "Linux on ARM with fast and slow cores: keep the drawing thread on the fast ones, with a higher "
+                    "priority where the system allows it, and HD HUD texture work on the slow ones");
 REXCVAR_DEFINE_INT32(gpu_native_reflection_stats, 0, "GPU",
                      "Reflection test: every this many frames with a reflection pass, log its GPU time (0 = off)");
 // Frame Rate (FPS-NOTES.md; the scheduling ported from the GoldenEye port's Frame Rate, which grew
@@ -524,7 +547,53 @@ bool pipeline_ok(const RenderPipeline* p) {
   return static_cast<const VulkanGraphicsPipeline*>(p)->vk != VK_NULL_HANDLE;
 #endif
 }
-uint32_t g_scene_scale = 1, g_scene_w = kGuestW, g_scene_h = kGuestH;
+// The Render Scale, in percent: 100, 200 or 300 (resolution_scale), or less (outrun_render_percent) for
+// GPUs that can't fill the game's own 1280x720. Sizes are rounded to the nearest pixel, 1 at least.
+struct SceneScale {
+  uint32_t percent = 100;
+  explicit operator float() const { return float(percent) / 100.0f; }
+};
+inline uint32_t operator*(uint32_t pixels, SceneScale s) {
+  return pixels ? std::max(1u, uint32_t((uint64_t(pixels) * s.percent + 50) / 100)) : 0u;
+}
+SceneScale g_scene_scale;
+uint32_t g_scene_w = kGuestW, g_scene_h = kGuestH;
+// outrun_big_little: puts the calling thread on the fast or the slow cores (by their maximum frequency; the
+// slow ones are those at the lowest). Does nothing when all are alike or the frequencies can't be read. The
+// HD HUD's texture threads took both fast cores of a phone for seconds at a race's start, and the game froze.
+void place_thread([[maybe_unused]] bool fast) {
+#if defined(__linux__) && defined(__aarch64__)
+  if (!REXCVAR_GET(outrun_big_little)) return;
+  struct Cores { cpu_set_t fast, slow; bool mixed; };
+  static const Cores cores = [] {
+    Cores c{};
+    CPU_ZERO(&c.fast);
+    CPU_ZERO(&c.slow);
+    const long count = std::min<long>(sysconf(_SC_NPROCESSORS_CONF), CPU_SETSIZE);
+    std::vector<long> mhz(size_t(std::max<long>(count, 0)), 0);
+    long lowest = 0, highest = 0;
+    for (size_t i = 0; i < mhz.size(); ++i) {
+      const std::string path = fmt::format("/sys/devices/system/cpu/cpu{}/cpufreq/cpuinfo_max_freq", i);
+      if (FILE* h = std::fopen(path.c_str(), "r")) {
+        if (std::fscanf(h, "%ld", &mhz[i]) != 1) mhz[i] = 0;
+        std::fclose(h);
+      }
+      if (mhz[i] <= 0) return c;
+      lowest = i ? std::min(lowest, mhz[i]) : mhz[i];
+      highest = std::max(highest, mhz[i]);
+    }
+    for (size_t i = 0; i < mhz.size(); ++i) CPU_SET(i, mhz[i] > lowest ? &c.fast : &c.slow);
+    c.mixed = highest > lowest;
+    return c;
+  }();
+  if (!cores.mixed) return;
+  const bool placed = sched_setaffinity(0, sizeof(cpu_set_t), fast ? &cores.fast : &cores.slow) == 0;
+  const bool ranked = setpriority(PRIO_PROCESS, id_t(syscall(SYS_gettid)), fast ? -10 : 10) == 0;
+  if (fast)
+    REXKRNL_INFO("ORNATIVE drawing thread: fast cores {}, priority {}", placed ? "set" : "refused",
+                 ranked ? "raised" : "not raised (not allowed)");
+#endif
+}
 // gpu_native_hide_left_edge: guest pixel columns at x = 0 the menus draw red.
 constexpr uint32_t kHiddenEdgeColumns = 2;
 constexpr RenderFormat kSceneFormat = RenderFormat::B8G8R8A8_UNORM;
@@ -929,6 +998,7 @@ struct Native {
     GpuAlloc buffer;
     uint64_t capacity = 0, content = 0, last_frame = 0;
     uint32_t misses = 0;  // content changes seen: past a few, decoded into the ring every time
+    uint32_t stable = 0;  // checks in a row that found the content unchanged (gpu_native_trust_static)
   };
   std::unordered_map<uint64_t, VertexCacheEntry> vertex_cache;
   // Converted 32-bit index lists of indexed draws, the same way (index fetch from
@@ -936,7 +1006,7 @@ struct Native {
   struct IndexCacheEntry {
     GpuAlloc buffer;
     uint64_t capacity = 0, content = 0, last_frame = 0;
-    uint32_t misses = 0, count = 0, vcount = 0;
+    uint32_t misses = 0, count = 0, vcount = 0, stable = 0;
     int64_t lo = 0;
     RenderPrimitiveTopology topo = RenderPrimitiveTopology::TRIANGLE_LIST;
   };
@@ -1926,6 +1996,12 @@ double now_ms() {
 // the Steam Deck). Set once a frame.
 bool g_prof_draws = false;
 inline double prof_ms() { return g_prof_draws ? now_ms() : 0.0; }
+// gpu_native_trust_static: whether a draw may take a cached buffer's content as unchanged without hashing it.
+// The key spreads the checks over the frames.
+inline bool trust_static(bool has_buffer, uint32_t stable, uint64_t key) {
+  const uint32_t every = uint32_t(std::max(0, REXCVAR_GET(gpu_native_trust_static)));
+  return every > 1 && has_buffer && stable >= 30 && (g.frames + key) % every != 0;
+}
 
 GpuAlloc pool_alloc_impl(BufferPool& pool, uint64_t size);
 GpuAlloc pool_alloc(BufferPool& pool, uint64_t size) {
@@ -2734,7 +2810,11 @@ bool ensure_device() {
     REXKRNL_INFO("ORNATIVE Vulkan pictures: {}", g_vk_async ? "the present thread waits for the GPU, copies and presents"
                  : REXCVAR_GET(gpu_native_vk_deferred_present) ? "deferred present at Swap (game thread)"
                                                               : "waited for, copied and presented at Swap (game thread)");
-  g_scene_scale = uint32_t(std::clamp(outrun::ActiveRenderScale(), 1, 3));
+  {
+    const int percent = REXCVAR_GET(outrun_render_percent);
+    g_scene_scale.percent = percent ? uint32_t(std::clamp(percent, 25, 100))
+                                    : uint32_t(std::clamp(outrun::ActiveRenderScale(), 1, 3)) * 100;
+  }
   {
     // The game's own frame size, not the video mode's. 0x820EC590 asks XGetVideoMode and
     // looks the display size up in its mode table at 0x82596CA0 (19 entries of 264 bytes:
@@ -2755,7 +2835,7 @@ bool ensure_device() {
     g_scene_w = kGuestW * g_scene_scale;
     g_scene_h = kGuestH * g_scene_scale;
     REXKRNL_INFO("ORNATIVE scene {}x{} (game frame {}x{}, video mode {}x{}, render scale {}x)", g_scene_w, g_scene_h,
-                 kGuestW, kGuestH, vw, vh, g_scene_scale);
+                 kGuestW, kGuestH, vw, vh, float(g_scene_scale));
   }
   if (!setup_presenter_output()) {
     g.out = {};
@@ -4533,7 +4613,7 @@ bool prepare(const uint32_t* f, uint32_t addr, uint32_t tex, uint64_t content, P
     if (g_building.insert(cache_key(content, m)).second) {
       std::array<uint32_t, 6> ff;
       std::copy(f, f + 6, ff.begin());
-      std::thread([e, ff, addr, m] { build(*e, ff, addr, m); }).detach();
+      std::thread([e, ff, addr, m] { place_thread(false); build(*e, ff, addr, m); }).detach();
     }
   }
   prepare_texture(f, addr, tex, p);
@@ -5345,6 +5425,8 @@ void begin_frame() {
   g.prof_labels.clear();
   if (g.prof_active) { g.cmd->writeTimestamp(g.prof_pool.get(), 0); g.prof_labels.push_back("start"); }
   g.recording = true;
+  static thread_local bool placed = false;
+  if (!placed) { placed = true; place_thread(true); }
   g.draws = g.skipped = 0;
   g.centre0_draws = g.centre1_draws = 0;
   std::memset(g.skip_reason, 0, sizeof(g.skip_reason));
@@ -6134,11 +6216,16 @@ void native_draw(uint32_t dev, uint32_t prim, uint32_t count, const uint32_t* in
   uint64_t icontent = 0;
   if (idx_addr) {
     const uint32_t bytes = count * (idx_wide ? 4 : 2);
-    if (!hash_bytes_seh(idx_addr, bytes, &icontent)) { ++g.skipped; ++g.skip_reason[3]; return; }
     const uint64_t key = XXH3_64bits_withSeed(&idx_addr, 4, (uint64_t(count) << 32) ^ (uint64_t(prim) << 8) ^ idx_wide) ^
                          uint64_t(uint32_t(base_vertex)) * 0x9E3779B97F4A7C15ull;
     ientry = &g.index_cache[key];
     ientry->last_frame = g.frames;
+    if (trust_static(bool(ientry->buffer), ientry->stable, key)) {
+      icontent = ientry->content;
+    } else {
+      if (!hash_bytes_seh(idx_addr, bytes, &icontent)) { ++g.skipped; ++g.skip_reason[3]; return; }
+      ientry->stable = ientry->buffer && ientry->content == icontent ? std::min(ientry->stable + 1, 1000u) : 0;
+    }
   }
   // A traced frame decodes every draw afresh (the geometry log below needs the indices and vertices).
   const std::string hide = REXCVAR_GET(gpu_native_hide);  // test: see gpu_native_hide
@@ -6362,7 +6449,11 @@ void native_draw(uint32_t dev, uint32_t prim, uint32_t count, const uint32_t* in
   Native::VertexCacheEntry* entry = up_data || rects || uw_on ? nullptr : &g.vertex_cache[layout];
   uint64_t content = 0;
   const double t_h = prof_ms();
-  const bool hashed = !entry || hash_sources_seh(sources.data(), sources.size(), uint32_t(lo), vcount, &content);
+  const bool trusted = entry && trust_static(bool(entry->buffer), entry->stable, layout);
+  if (trusted) content = entry->content;
+  const bool hashed = !entry || trusted || hash_sources_seh(sources.data(), sources.size(), uint32_t(lo), vcount, &content);
+  if (entry && !trusted && hashed)
+    entry->stable = entry->buffer && entry->content == content ? std::min(entry->stable + 1, 1000u) : 0;
   g.hash_ms += prof_ms() - t_h;
   if (!hashed) {
     ++g.skipped; ++g.skip_reason[4]; return;
@@ -9961,7 +10052,7 @@ void refl_begin_pass() {
     REXKRNL_INFO("ORNATIVE reflections: {}{}: {}x{} faces, {} level{} (the game's {}x{}, Render Scale {}); "
                  "cube {:08X} target {:08X} depth {:08X}",
                  kNames[preset], size > 0 || mips != -1 ? " (test size/mips)" : "", face, face, levels,
-                 levels == 1 ? "" : "s", g_refl.guest, g_refl.guest, g_scene_scale, g_refl.cube, g_refl.rt,
+                 levels == 1 ? "" : "s", g_refl.guest, g_refl.guest, float(g_scene_scale), g_refl.cube, g_refl.rt,
                  g_refl.depth);
     g_refl.last_face = face;
     g_refl.last_levels = levels;
@@ -9977,8 +10068,10 @@ void refl_begin_pass() {
     g_refl.draw_mask = 0x3F;
   } else {
     uint32_t mask = 0;
-    for (int32_t i = 0; i < per; ++i) mask |= 1u << ((g_refl.cursor + uint32_t(i)) % 6);
-    g_refl.cursor = (g_refl.cursor + uint32_t(per)) % 6;
+    if (g_refl.passes % uint32_t(std::clamp(REXCVAR_GET(outrun_reflection_every), 1, 8)) == 0) {
+      for (int32_t i = 0; i < per; ++i) mask |= 1u << ((g_refl.cursor + uint32_t(i)) % 6);
+      g_refl.cursor = (g_refl.cursor + uint32_t(per)) % 6;
+    }
     g_refl.draw_mask = mask;
   }
   ++g_refl.passes;
@@ -10225,7 +10318,7 @@ void native_resolve_copy(uint32_t dest, uint32_t flags, uint32_t src_rect, uint3
   bind_target();
   prof_mark(fmt::format("resolve {:08X}", dest));
   // Test 16: does anything read a 640x360 resolve's memory (the bloom)? Fill it white.
-  if (REXCVAR_GET(gpu_native_query_test) == 16 && dw == 640 * g_scene_scale && dh == 360 * g_scene_scale)
+  if (REXCVAR_GET(gpu_native_query_test) == 16 && dw == 640u * g_scene_scale && dh == 360u * g_scene_scale)
     if (const uint32_t mem = g32(dest + 32) & 0xFFFFF000u; mem && readable_seh(mem, mem + 640 * 384 * 4 - 1))
       std::memset(gptr(mem), 0xFF, 640 * 384 * 4);
 }
@@ -10417,7 +10510,7 @@ void query_begin(uint32_t object) {
   // Host samples -> the 360's: the guest surface's own sample count
   // (RB_SURFACE_INFO bits 16-17 at +24: the race scene is 4x, the target the
   // sun is tested in 1x) at 1280x720 guest pixels.
-  const float host = (g.bound_scene ? float(uint32_t(g.scene_msaa.sampleCount)) : 1.0f) * float(g_scene_scale * g_scene_scale);
+  const float host = (g.bound_scene ? float(uint32_t(g.scene_msaa.sampleCount)) : 1.0f) * (float(g_scene_scale) * float(g_scene_scale));
   const uint32_t surface = g.guest_rt ? g.guest_rt : g.guest_depth;
   const float guest = surface ? float(1u << ((g32(surface + 24) >> 16) & 3)) : 1.0f;
   g_occ.factor[q] = guest / host;

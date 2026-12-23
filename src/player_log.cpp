@@ -413,9 +413,11 @@ void Mark() {
 #else
   const bool native = false;
 #endif
+  std::string scale = flag("resolution_scale").empty() ? "1x" : flag("resolution_scale") + "x";
+  if (const auto percent = flag("outrun_render_percent"); native && !percent.empty() && percent != "0") scale = percent + "%";
   const std::string render = fmt::format(
-      "{} {}, scale {}x, AA {}x", native ? "Plume" : "Classic", RunningApi() == "Vulkan" ? "Vulkan" : "D3D12",
-      flag("resolution_scale").empty() ? "1" : flag("resolution_scale"),
+      "{} {}, scale {}, AA {}x", native ? "Plume" : "Classic", RunningApi() == "Vulkan" ? "Vulkan" : "D3D12",
+      scale,
       native ? (flag("gpu_native_msaa").empty() ? "4" : flag("gpu_native_msaa")) : std::string("-"));
   {
     std::lock_guard lock(g_mutex);
@@ -629,7 +631,7 @@ constexpr const char* kRowNames[18] = {"Display Mode", "Render Scale", "Show FPS
                                        "FPS (experimental)", "HUD Position", "Reflections", "V-Sync"};
 std::string RowValue(size_t row, unsigned v) {
   static const std::vector<std::vector<const char*>> kValues = {
-      {"Windowed", "Fullscreen"}, {"1x", "2x", "3x"}, {"Off", "On"},
+      {"Windowed", "Fullscreen"}, {"1x", "2x", "3x", "25%", "50%", "75%"}, {"Off", "On"},
       {"1280x720", "1920x1080", "2560x1440", "3840x2160"}, {"Standard", "Sharpen", "FSR"},
       {"Auto", "4:3", "16:9", "16:10", "21:9", "32:9"},
       {"Plume", "Classic"}, {"Direct3D 12", "Vulkan"}, {"Off", "2x", "4x", "8x", "16x"}, {"Off", "2x", "4x", "8x"},

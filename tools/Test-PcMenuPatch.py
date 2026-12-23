@@ -48,9 +48,9 @@ BINDINGS_SETTING = 1102  # and Button Mapping's
 # Vivid Colours, Contrast, Black Level.
 DISPLAY_SETTINGS = [1024, 1027, 1029, 1039, 1026, 1038, 1034, 1035, 1036]
 DISPLAY_CHOICES = [2, 4, 6, 2, 2, 9, 3, 3, 3]
-# Graphics: Render Scale, Image Filter, Texture Filtering, Anti-Aliasing, Reflections, HUD.
-GRAPHICS_SETTINGS = [1025, 1028, 1032, 1033, 1040, 1037]
-GRAPHICS_CHOICES = [3, 3, 5, 4, 3, 4]
+# Graphics: Render Scale (25 % to 3x), Image Filter, Texture Filtering, Anti-Aliasing, Reflections, HUD, V-Sync.
+GRAPHICS_SETTINGS = [1025, 1028, 1032, 1033, 1040, 1037, 1041]
+GRAPHICS_CHOICES = [6, 3, 5, 4, 3, 4, 2]
 SETTINGS_ROWS = 0x23F  # op_22 of Settings' five rows; Button Prompts and Controller Icons go before it
 PROMPT_SETTINGS = [1111, 1112]  # Button Prompts, Controller Icons (pad_icons.h: their own setter ids)
 PAUSE_ROWS = 0x2F7  # op_22 of the in-race Settings' three rows (pause menu, global 8); HUD, HUD Position and Reflections go before it
@@ -218,7 +218,7 @@ with tempfile.TemporaryDirectory(prefix='pc-menu-test-', dir=DATA/'out') as dire
     assert run.returncode != 0 and destination.read_bytes() == patched
     inventory = json.loads((DATA/'out/menu-assets-inventory.json').read_text())
     existing = {int(t['id'], 16) for a in inventory for c in a['chunks'] for t in c.get('text_entries', [])}
-    assert not (existing & (set(range(0xFE504300, 0xFE50431F)) | set(range(0xFE504350, 0xFE504359)) | set(range(0xFE504330, 0xFE50434C)) |
+    assert not (existing & (set(range(0xFE504300, 0xFE50431F)) | set(range(0xFE504350, 0xFE504359)) | set(range(0xFE504360, 0xFE504363)) | set(range(0xFE504330, 0xFE50434C)) |
                             set(range(0xFE504400, 0xFE504404)) | set(range(0xFE504480, 0xFE50448A))))
     report = {'settings_rows_preserved': 5, 'settings_rows': len(settings_new[0][2]), 'pause_settings_rows': len(pause_new[0][2]), 'display_rows': len(panes['D'][2]),
               'graphics_rows': len(panes['G'][2]), 'cards': len(ORDER), 'update_card': ORDER.index('U'), 'setup_card': ORDER.index('S'),

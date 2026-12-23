@@ -20,7 +20,7 @@ constexpr unsigned kSamples[] = {1, 2, 4, 8};
 // First line of files that write gpu only when the player picked it.
 constexpr char kHeader[] = "# OutRun PC display settings (gpu only once picked in Settings).";
 void Validate(const SettingsValues& v) {
-  if (v[0] > 1 || v[1] > 2 || v[2] > 1 || v[3] > 3 || v[4] > 2 || v[5] > 5 || v[6] > 1 || v[7] > 1 || v[8] > 4 ||
+  if (v[0] > 1 || v[1] >= kRenderScaleValues || v[2] > 1 || v[3] > 3 || v[4] > 2 || v[5] > 5 || v[6] > 1 || v[7] > 1 || v[8] > 4 ||
       v[9] > 3 || v[10] > 2 || v[11] > 2 || v[12] > 2 || v[13] > 3 || v[14] >= kFrameRateRows || v[15] > 1 ||
       v[16] > 2 || v[17] > 1)
     throw std::runtime_error("Invalid PC settings value");
@@ -90,6 +90,7 @@ std::optional<SettingsValues> LoadSettings(const std::filesystem::path& path) {
   SettingsValues result = DefaultSettings();
   unsigned seen = 0, olderAspect = 0;
   bool seenLanguage = false;
+  std::optional<unsigned> renderPercent;  // (Render Scale below 1x: 3-5)
   bool seenPrompts = false, seenIcons = false;  // (Settings rows; their own, not SettingsValues rows)
   std::string line;
   while (std::getline(file, line)) {
@@ -114,6 +115,13 @@ std::optional<SettingsValues> LoadSettings(const std::filesystem::path& path) {
       seenKey = true;
       if (value.size() != 1 || value[0] < '0' || value[0] > (key == "outrun_button_prompts" ? '2' : '5'))
         throw std::runtime_error("Invalid controller prompt setting");
+      continue;
+    }
+    if (key == "outrun_render_percent") {
+      if (renderPercent) throw std::runtime_error("Duplicate PC settings field");
+      for (unsigned i = 0; i < std::size(kRenderPercents); ++i)
+        if (value == std::to_string(kRenderPercents[i])) renderPercent = 3 + i;
+      if (!renderPercent) throw std::runtime_error("Invalid render percentage");
       continue;
     }
     size_t index;
@@ -207,6 +215,7 @@ std::optional<SettingsValues> LoadSettings(const std::filesystem::path& path) {
   if (file.bad() || (seen & 7) != 7) throw std::runtime_error("Incomplete PC settings file");
   if (!(seen & 8)) result[3] = result[1] == 0 ? 0 : result[1]+1; // Preserve old window size.
   if (!(seen & (1u << 5))) result[5] = olderAspect;
+  if (renderPercent) result[1] = *renderPercent;
   Validate(result);
   return result;
 }
@@ -242,7 +251,7 @@ void SaveSettings(const std::filesystem::path& path, const SettingsValues& value
   std::ostringstream contents;
   contents << kHeader << '\n'
            << "fullscreen = " << (values[0] ? "true" : "false") << '\n'
-           << "resolution_scale = " << values[1]+1 << '\n'
+           << "resolution_scale = " << (values[1] < 3 ? values[1]+1 : 1) << '\n'
            << "show_fps = " << (values[2] ? "true" : "false") << '\n'
            << "outrun_window_resolution = " << values[3] << '\n'
            << "outrun_present_filter = " << values[4] << '\n'
@@ -258,6 +267,7 @@ void SaveSettings(const std::filesystem::path& path, const SettingsValues& value
            << "outrun_hud_position = " << values[15] << '\n'
            << "outrun_reflections = " << values[16] << '\n'
            << "vsync = " << (values[17] ? "true" : "false") << '\n';
+  if (values[1] >= 3) contents << "outrun_render_percent = " << kRenderPercents[values[1]-3] << '\n';
   // Game language: set by the Setup screen, not the pause menu, so carried over as it was.
   if (const auto language = SavedValue(path, "user_language"); IsGameLanguage(language))
     contents << "user_language = " << language << '\n';

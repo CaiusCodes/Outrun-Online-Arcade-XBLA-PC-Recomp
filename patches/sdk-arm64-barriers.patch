@@ -1,0 +1,31 @@
+diff --git a/src/codegen/builders/system.cpp b/src/codegen/builders/system.cpp
+index b2d70f5..3a0869a 100644
+--- a/src/codegen/builders/system.cpp
++++ b/src/codegen/builders/system.cpp
+@@ -31,20 +31,20 @@ bool build_attn(BuilderContext& ctx) {
+ }
+ 
+ bool build_sync(BuilderContext& ctx) {
+-  // Memory barrier, x86 has strong ordering so this is a no-op
+-  (void)ctx;
++  // Full barrier: a no-op on x86 only.
++  ctx.println("\t__atomic_thread_fence(__ATOMIC_SEQ_CST);");
+   return true;
+ }
+ 
+ bool build_lwsync(BuilderContext& ctx) {
+-  // Lightweight memory barrier, x86 has strong ordering so this is a no-op
+-  (void)ctx;
++  // Orders load-load, load-store and store-store: a no-op on x86 only.
++  ctx.println("\t__atomic_thread_fence(__ATOMIC_ACQ_REL);");
+   return true;
+ }
+ 
+ bool build_eieio(BuilderContext& ctx) {
+-  // Enforce in-order execution of I/O, x86 has strong ordering so this is a no-op
+-  (void)ctx;
++  // Orders stores with each other: a no-op on x86 only.
++  ctx.println("\t__atomic_thread_fence(__ATOMIC_RELEASE);");
+   return true;
+ }
+ 

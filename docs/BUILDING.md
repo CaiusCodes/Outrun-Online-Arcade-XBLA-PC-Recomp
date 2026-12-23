@@ -12,4 +12,4 @@ The port is built from your own `default.xex`, which the ReXGlue code generator 
 
 ## Linux
 
-See [LINUX.md](LINUX.md).
+See [LINUX.md](LINUX.md), and [LINUX-ARM64.md](LINUX-ARM64.md) for 64-bit ARM.

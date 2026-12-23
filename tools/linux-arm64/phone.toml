@@ -1,0 +1,10 @@
+# Lines for outrun.toml on a slow ARM64 phone (docs/LINUX-ARM64.md). All of them are off by default.
+gpu = "vulkan"
+gpu_native_msaa = 1
+# The drawing thread on the fast cores, HD HUD texture work on the slow ones.
+outrun_big_little = true
+# Unchanged geometry is checked every 8 frames instead of at every draw.
+gpu_native_trust_static = 8
+# One reflection face every second frame.
+outrun_reflection_update = 1
+outrun_reflection_every = 2

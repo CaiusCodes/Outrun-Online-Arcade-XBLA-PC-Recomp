@@ -1,0 +1,165 @@
+diff --git a/src/core/memory_posix.cpp b/src/core/memory_posix.cpp
+index a2f6bd2..11a8889 100644
+--- a/src/core/memory_posix.cpp
++++ b/src/core/memory_posix.cpp
+@@ -12,9 +12,11 @@
+ #include <cerrno>
+ #include <cstddef>
+ #include <cstdio>
++#include <cstdlib>
+ #include <cstring>
+ #include <fstream>
+ #include <string>
++#include <vector>
+ 
+ #include <fcntl.h>
+ #include <sys/mman.h>
+@@ -125,20 +127,6 @@ struct LinuxMapEntry {
+   char perms[5] = {};
+ };
+ 
+-// Parse a line from /proc/self/maps into a LinuxMapEntry
+-static bool ParseProcMapsLine(const std::string& line, LinuxMapEntry& out) {
+-  out = LinuxMapEntry{};
+-  unsigned long long start = 0, end = 0;
+-  char perms[5] = {};
+-  const int matched = std::sscanf(line.c_str(), "%llx-%llx %4s", &start, &end, perms);
+-  if (matched < 3)
+-    return false;
+-  out.start = static_cast<uintptr_t>(start);
+-  out.end = static_cast<uintptr_t>(end);
+-  std::memcpy(out.perms, perms, sizeof(out.perms));
+-  return out.start < out.end;
+-}
+-
+ // PROCMAP_QUERY (Linux 6.11, SteamOS 3.7+): asks the kernel for the one mapping that contains an
+ // address, instead of reading and parsing all of /proc/self/maps as text. Defined here because the
+ // build's headers (Ubuntu 24.04, Linux 6.8) are older; the layout is the kernel's UAPI struct.
+@@ -196,26 +184,61 @@ static int QueryEntryByIoctl(uintptr_t addr, LinuxMapEntry& out_entry) {
+   return out_entry.start < out_entry.end ? 1 : 0;
+ }
+ 
++// Kernels without PROCMAP_QUERY: /proc/self/maps read whole with read() and parsed by hand, calling
++// fn for each mapping in address order until it returns true (ifstream + getline + sscanf took about
++// a millisecond a query on a phone, and the write-watch fault path asks on every fault).
++template <typename Fn>
++static void ForEachMapping(Fn&& fn) {
++  const int fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
++  if (fd < 0) return;
++  static thread_local std::vector<char> buf;
++  if (buf.size() < (1u << 17)) buf.resize(1u << 17);
++  size_t have = 0;
++  for (;;) {
++    if (have + 1 >= buf.size()) buf.resize(buf.size() * 2);
++    const ssize_t n = read(fd, buf.data() + have, buf.size() - have - 1);
++    if (n < 0 && errno == EINTR) continue;
++    if (n <= 0) break;
++    have += size_t(n);
++  }
++  close(fd);
++  buf[have] = 0;
++  const char* p = buf.data();
++  const char* const end = p + have;
++  while (p < end) {
++    const char* line_end = static_cast<const char*>(std::memchr(p, '\n', size_t(end - p)));
++    if (!line_end) line_end = end;
++    char* q = nullptr;
++    const unsigned long long start = std::strtoull(p, &q, 16);
++    if (q && q < line_end && *q == '-') {
++      const unsigned long long stop = std::strtoull(q + 1, &q, 16);
++      if (q && q + 4 < line_end && *q == ' ' && start < stop) {
++        LinuxMapEntry e{};
++        e.start = static_cast<uintptr_t>(start);
++        e.end = static_cast<uintptr_t>(stop);
++        std::memcpy(e.perms, q + 1, 4);
++        if (fn(e)) return;
++      }
++    }
++    p = line_end + 1;
++  }
++}
++
+ // Find the mapping entry in /proc/self/maps that contains the given address
+ static bool FindEntryForAddress(void* address, LinuxMapEntry& out_entry) {
+   const uintptr_t addr = reinterpret_cast<uintptr_t>(address);
+   if (const int found = QueryEntryByIoctl(addr, out_entry); found >= 0) {
+     return found == 1;
+   }
+-  std::ifstream maps("/proc/self/maps");
+-  if (!maps.is_open())
+-    return false;
+-  std::string line;
+-  while (std::getline(maps, line)) {
+-    LinuxMapEntry e;
+-    if (!ParseProcMapsLine(line, e))
+-      continue;
++  bool found = false;
++  ForEachMapping([&](const LinuxMapEntry& e) {
+     if (addr >= e.start && addr < e.end) {
+       out_entry = e;
+-      return true;
++      found = true;
+     }
+-  }
+-  return false;
++    return found || e.start > addr;  // (in address order: past it, not mapped)
++  });
++  return found;
+ }
+ 
+ // Check if [base, base+length) is fully covered by existing mappings (no gaps)
+@@ -229,25 +252,18 @@ static bool IsRangeFullyMapped(void* base_address, size_t length) {
+     return false;
+   }
+ 
+-  std::ifstream maps("/proc/self/maps");
+-  if (!maps.is_open())
+-    return false;
+-
+   uintptr_t cursor = begin;
+-  std::string line;
+-  while (std::getline(maps, line)) {
+-    LinuxMapEntry e;
+-    if (!ParseProcMapsLine(line, e))
+-      continue;
+-    if (e.end <= cursor)
+-      continue;
+-    if (e.start > cursor)
+-      return false;  // gap found
+-    cursor = e.end;
+-    if (cursor >= end)
++  bool gap = false;
++  ForEachMapping([&](const LinuxMapEntry& e) {
++    if (e.end <= cursor) return false;
++    if (e.start > cursor) {
++      gap = true;  // gap found
+       return true;
+-  }
+-  return cursor >= end;
++    }
++    cursor = e.end;
++    return cursor >= end;
++  });
++  return !gap && cursor >= end;
+ }
+ 
+ // Convert /proc/self/maps permission chars to PageAccess
+@@ -300,6 +316,18 @@ void* AllocFixed(void* base_address, size_t length, AllocationType allocation_ty
+ #endif
+ 
+   void* result = mmap(base_address, length, prot_initial, flags, -1, 0);
++#if defined(MAP_FIXED_NOREPLACE) && REX_PLATFORM_LINUX
++  // Linux before 4.17 does not know MAP_FIXED_NOREPLACE and ignores it: the address is then only a
++  // hint, and for a range that is already mapped (a commit on a reservation) the kernel maps
++  // somewhere else and succeeds. Drop that stray mapping and take the EEXIST path below, as newer
++  // kernels do; otherwise the range asked for never got its access (a thread stack allocated over
++  // an old guard page stayed PROT_NONE and its fill faulted for ever).
++  if (result != MAP_FAILED && base_address && result != base_address) {
++    munmap(result, length);
++    result = MAP_FAILED;
++    errno = EEXIST;
++  }
++#endif
+   if (result != MAP_FAILED) {
+     return result;
+   }

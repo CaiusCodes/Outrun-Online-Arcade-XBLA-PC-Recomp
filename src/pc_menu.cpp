@@ -302,6 +302,8 @@ void InitializePrototype(rex::Runtime* value, rex::ui::Window* target) {
   initial[0] = rex::cvar::GetFlagByName("fullscreen") == "true";
   const auto scale = rex::cvar::GetFlagByName("resolution_scale");
   initial[1] = scale == "2" ? 1 : scale == "3" ? 2 : 0;
+  for (unsigned i = 0; i < std::size(kRenderPercents); ++i)
+    if (rex::cvar::GetFlagByName("outrun_render_percent") == std::to_string(kRenderPercents[i])) initial[1] = 3 + i;
   initial[2] = rex::cvar::GetFlagByName("show_fps") == "true";
   initial[3] = unsigned(REXCVAR_GET(outrun_window_resolution));
   initial[4] = unsigned(std::clamp(std::stoi(rex::cvar::GetFlagByName("outrun_present_filter")),0,2));
@@ -522,7 +524,8 @@ REX_HOOK_RAW(sub_82192DA0) {
         return;
       }
       if (id >= kFirstSetting && id < kFirstSetting+SettingsValues{}.size()) {
-        const auto value = session.Read(id-kFirstSetting);
+        const auto index = id-kFirstSetting;
+        const auto value = index == 1 ? RenderScaleChoice(session.Read(index)) : session.Read(index);
         REX_STORE_U32(call+20, value);
         REX_STORE_U32(call+24, 2); // VM integer type.
         REXLOG_DEBUG("PC menu: read {} = {}", id, value);
@@ -565,8 +568,9 @@ REX_HOOK_RAW(sub_82193418) {
       }
       if (id >= kFirstSetting && id < kFirstSetting+SettingsValues{}.size()) {
         const auto index = id-kFirstSetting;
-        constexpr uint32_t limits[] = {1, 2, 1, 3, 2, 5, 1, 1, 4, 3, 2, 2, 2, 3, kFrameRateRows-1, 1, 2, 1};
-        const auto value = std::min(REX_LOAD_U32(args+4), limits[index]);
+        constexpr uint32_t limits[] = {1, kRenderScaleValues-1, 1, 3, 2, 5, 1, 1, 4, 3, 2, 2, 2, 3, kFrameRateRows-1, 1, 2, 1};
+        auto value = std::min(REX_LOAD_U32(args+4), limits[index]);
+        if (index == 1) value = RenderScaleChoice(value);
         const auto commit = REX_LOAD_U32(args+8) != 0;
         Preview(index, value);
         if (commit) session.Stage(index, value);

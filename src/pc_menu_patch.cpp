@@ -276,7 +276,8 @@ OptionsScript BuildOptionsScript(std::span<const uint8_t> original) {
   // Graphics: how the game is drawn.
   std::vector<uint8_t> graphicsRows;
   // The native renderer sizes its targets for the render scale at start.
-  Spinner(graphicsRows, 1025, 0xFE504303, {0xFE504304, 0xFE504305, 0xFE504306});
+  // (RenderScaleChoice, pc_settings_store.h, turns these positions into the stored values.)
+  Spinner(graphicsRows, 1025, 0xFE504303, {0xFE504360, 0xFE504361, 0xFE504362, 0xFE504304, 0xFE504305, 0xFE504306});
   Spinner(graphicsRows, 1028, 0xFE50430F, {0xFE504310, 0xFE504311, 0xFE504312});
   Spinner(graphicsRows, 1032, 0xFE504330, {0xFE504308, 0xFE504305, 0xFE504331, 0xFE504332, 0xFE504333});
   Spinner(graphicsRows, 1033, 0xFE504334, {0xFE504308, 0xFE504305, 0xFE504331, 0xFE504332});

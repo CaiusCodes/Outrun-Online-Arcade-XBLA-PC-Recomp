@@ -25,6 +25,22 @@ int main() {
     session.Stage(0,1); session.Stage(1,2); session.Stage(2,1);
     Check(session.Accept(path,error), "Accept failed");
     Check(*LoadSettings(path)==SettingsValues{1,2,1}, "Restart reload mismatch");
+    // Render Scale below 1x: saved as outrun_render_percent, and gone from the file again at 1x-3x.
+    for (unsigned value = 0; value < kRenderScaleValues; ++value) {
+      SettingsValues v{}; v[1] = value;
+      SaveSettings(path, v);
+      Check(*LoadSettings(path)==v, "Render Scale reload");
+      Check(SavedHasKey(path, "outrun_render_percent")==(value >= 3), "Render percentage written at 1x or more");
+      Check(RenderScaleChoice(RenderScaleChoice(value))==value, "Render Scale menu order");
+    }
+    Check(RenderScaleChoice(3)==0 && RenderScaleChoice(5)==2 && RenderScaleChoice(0)==3 && RenderScaleChoice(2)==5,
+          "Render Scale menu runs from 25 % to 3x");
+    for (const char* bad : {"0", "40", "100", "50\noutrun_render_percent = 50"}) {
+      { std::ofstream out(path); out << "fullscreen = false\nresolution_scale = 1\nshow_fps = false\noutrun_render_percent = " << bad << '\n'; }
+      bool rejected = false;
+      try { LoadSettings(path); } catch (...) { rejected = true; }
+      Check(rejected, "Invalid render percentage accepted");
+    }
     // gpu = "auto" (RecompLauncher) reads like no gpu line.
     { std::ofstream out(path); out << "fullscreen = false\nresolution_scale = 1\nshow_fps = false\ngpu = \"auto\"\n"; }
     Check(LoadSettings(path).has_value() && (*LoadSettings(path))[7]==0, "gpu = auto refused");

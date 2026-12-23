@@ -48,6 +48,7 @@ inline constexpr Text kTexts[] = {
     {0xFE504302, "Fullscreen"}, {0xFE504303, "Render Scale (restart)"},
     {0xFE504304, "1x"}, {0xFE504305, "2x"},
     {0xFE504306, "3x"}, {0xFE504307, "Show FPS"},
+    {0xFE504360, "25%"}, {0xFE504361, "50%"}, {0xFE504362, "75%"},
     {0xFE504308, "Off"}, {0xFE504309, "On"},
     {0xFE50430A, "Window Resolution"}, {0xFE50430B, "1280 x 720"},
     {0xFE50430C, "1920 x 1080"}, {0xFE50430D, "2560 x 1440"},

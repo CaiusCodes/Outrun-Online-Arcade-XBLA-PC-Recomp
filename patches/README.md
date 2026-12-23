@@ -119,3 +119,16 @@ on every write-watch fault (MMIOHandler::ExceptionCallback, under the global loc
 protected range. They now ask the kernel for the one mapping with the PROCMAP_QUERY ioctl (Linux 6.11, SteamOS
 3.7 and later; struct defined locally because the build's headers are 6.8), falling back to the old parse on
 an older kernel. Steps for both: tools/linux/build-next.sh.
+
+`sdk-old-kernel.patch` (23 December 2026, Linux only, after sdk-procmap-query.patch; not with sdk-macos.patch, which
+changes the same file): kernels before 4.17 ignore MAP_FIXED_NOREPLACE, so AllocFixed's mmap over an existing
+mapping succeeded somewhere else instead of failing with EEXIST, and the range asked for never got its access. On an
+Android phone (Linux 4.14) Exit Game froze: a new thread's stack lay over an old guard page and its fill faulted
+for ever. A result at another address is now unmapped and handled as EEXIST. The /proc/self/maps fallback for
+kernels without PROCMAP_QUERY also reads the file with read() and parses it by hand, as every write-watch fault
+goes through it there.
+
+`sdk-arm64-barriers.patch` (23 December 2026, ARM64 only, for the SDK that generates the code): the code generator
+wrote nothing for sync, lwsync and eieio, which is enough on x86 only. They become sequentially consistent,
+acquire-release and release fences. On x86 the first would cost a real fence for nothing, so leave it out there.
+Steps for both: docs/LINUX-ARM64.md.
