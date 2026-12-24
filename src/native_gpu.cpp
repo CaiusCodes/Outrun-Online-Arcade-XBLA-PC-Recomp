@@ -45,6 +45,7 @@
 #include "menu_footer.h"
 #include "pad_icons.h"
 #include "ultrawide.h"
+#include "vertex_locations.h"
 
 #include <algorithm>
 #if defined(__linux__) && defined(__aarch64__)
@@ -617,6 +618,7 @@ uint32_t vk_location(uint32_t usage, uint32_t index) {
     case 0 * 16 + 0: return 0;    // Position
     case 0 * 16 + 1: return 15;
     case 3 * 16 + 0: return 1;    // Normal
+    case 3 * 16 + 1: return outrun::vertex_locations::kNormal1;  // (moved in the shader too: load_cached_shader)
     case 6 * 16 + 0: return 2;    // Tangent
     case 7 * 16 + 0: return 3;    // Binormal
     case 5 * 16 + 0: case 5 * 16 + 1: case 5 * 16 + 2: case 5 * 16 + 3: return 4 + index;  // TexCoord 0-3
@@ -3168,6 +3170,13 @@ void parse_vertex_inputs(const std::vector<uint8_t>& blob, HostShader& hs, uint3
   hs.parsed_live = live_micro;
 }
 
+// A Vulkan vertex shader's inputs below location 16 (vertex_locations.h).
+void lower_vertex_locations(std::vector<uint8_t>& spirv, uint64_t hash) {
+  if (outrun::vertex_locations::Lower(spirv) == outrun::vertex_locations::Result::kTaken)
+    REXKRNL_WARN("ORNATIVE shader {:016X} reads both TEXCOORD6 and NORMAL1: vertex location {} is taken", hash,
+                 outrun::vertex_locations::kNormal1);
+}
+
 // <hash>.vs|ps.final.dxil (boot shaders translated locally may lack the kind)
 // and its .cbsize from the shader cache.
 RenderShader* load_cached_shader(HostShader& hs, bool vertex) {
@@ -3175,6 +3184,7 @@ RenderShader* load_cached_shader(HostShader& hs, bool vertex) {
     static thread_local std::vector<uint8_t> code;
     int64_t cb = -1;
     if (outrun::native_shaders::Cached(hs.hash, vertex, code, cb)) {
+      if (g_vulkan && vertex) lower_vertex_locations(code, hs.hash);
       hs.shader = g.device->createShader(code.data(), code.size(), "main",
                                          g_vulkan ? RenderShaderFormat::SPIRV : RenderShaderFormat::DXIL);
       if (hs.shader) {
@@ -3196,6 +3206,7 @@ RenderShader* load_cached_shader(HostShader& hs, bool vertex) {
     std::fseek(f, 0, SEEK_SET);
     std::fread(dxil.data(), 1, dxil.size(), f);
     std::fclose(f);
+    if (g_vulkan && vertex) lower_vertex_locations(dxil, hs.hash);
     hs.shader = g.device->createShader(dxil.data(), dxil.size(), "main",
                                        g_vulkan ? RenderShaderFormat::SPIRV : RenderShaderFormat::DXIL);
     if (!hs.shader) continue;
