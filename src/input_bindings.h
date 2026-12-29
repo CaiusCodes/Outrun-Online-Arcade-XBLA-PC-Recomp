@@ -54,6 +54,11 @@ void NoteCarDrawn();
 bool ApplyController(rex::input::X_INPUT_STATE* state);
 bool ApplyKeyboard(rex::input::X_INPUT_STATE* state, uint16_t startBits);
 
+// Issue #19 (input_bindings_core.h PadSlot/FoldPad): player 1 is the first connected pad, and in races it
+// also gets the other pads' input. outrun_pads_player1 (on by default; off = the SDK's XInput numbering).
+bool PadsPlayerOne();
+void FoldInto(rex::input::X_INPUT_STATE& into, const rex::input::X_INPUT_STATE& from);
+
 // The Button Mapping box's controller reader: every input of pad `user` as the
 // game's SDL driver reads it, before any binding (controller_presence.h sets it).
 using PadReader = bool (*)(unsigned user, rex::input::X_INPUT_STATE* state);

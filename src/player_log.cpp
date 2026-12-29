@@ -26,6 +26,7 @@
 #include <dinput.h>
 #include <gdiplus.h>
 #include <xinput.h>
+#include <SDL3/SDL.h>  // (test scripts' virtual pads)
 #else
 #include <SDL3/SDL.h>
 #include <sys/utsname.h>
@@ -143,6 +144,8 @@ std::string g_route;                 // forks taken this race, L/R
 bool g_goal = false;                 // the ending loaded this race
 char g_goal_letter = 0;              // the goal sign of the name entry (A-E)
 const Stage* g_pending = nullptr;    // next stage, loaded at the fork, not reached yet
+const Stage* g_first = nullptr;      // the stage this race started on (Pause > Retry loads it again)
+double g_left_pause = -1;            // when the pause menu last went away (Now()), or -1
 double g_race_time = 0;              // seconds driving in this race (from the start line, not paused)
 double g_stage_start = 0;            // g_race_time when the current stage began (its gate)
 int g_lap = 1;                       // Continuous Mode: after stage 5 the race goes on from stage 1
@@ -203,6 +206,9 @@ void LogScreen(const std::string& screen) {
 
 void EndRace(const char* how) {
   if (!g_in_race) return;
+  // The goal is the last stage's column (A = left). The ranking's sign files are no guide: the table loads the
+  // other entries' goal letters too (a D goal was logged as E, 29 Dec 2026).
+  if (g_goal && g_stage && g_stage->stage == 5) g_goal_letter = char('A' + g_stage->column);
   if (REXCVAR_GET(outrun_log_breadcrumbs))
     REXLOG_INFO("Game: race {} end ({}): reached stage {} '{}'{} route {}, {}, race {}", g_races, how, g_stage_number,
                 g_stage ? g_stage->name : "?", LapText(), g_route.empty() ? "-" : g_route,
@@ -268,6 +274,15 @@ void OnFile(const std::string& path) {
   if (const size_t at = p.find("/stage/"); at != std::string::npos && p.size() >= at + 11) {
     if (const Stage* s = FindStage(p.substr(at + 7, 4))) {
       if (!g_in_race) {  // the first stage, loading before the start line
+        g_first = s;
+        StartRace();
+        EnterStage(s);
+      } else if (s == g_first && p.find("/cs_cs_") != std::string::npos && g_left_pause >= 0 &&
+                 Now() - g_left_pause < 15) {
+        // Pause > Retry: the race's first stage loads again (cs_cs_* first) about 5 s after the pause menu
+        // goes; a fork's next stage is never the first one, and Continuous Mode's next lap comes without a pause.
+        g_left_pause = -1;
+        EndRace("retry");
         StartRace();
         EnterStage(s);
       } else if (s != g_stage && s != g_pending) {
@@ -636,7 +651,7 @@ constexpr const char* kRowNames[30] = {"Display Mode", "Render Scale", "Show FPS
                                        "Aspect Ratio", "Renderer", "Graphics API", "Texture Filtering",
                                        "Anti-aliasing", "Vivid Colors", "Contrast", "Black Level", "HUD",
                                        "FPS (experimental)", "HUD Position", "Reflections", "V-Sync",
-                                       "Smooth Foliage", "Smooth Picture", "Vehicle Detail", "", "", "",
+                                       "Smooth Foliage", "Smooth Picture", "Vehicle Detail", "Bloom", "Car Shadows", "",
                                        "AI Textures", "Texture Pack", "Open Pack Folder", "Dump Textures",
                                        "Dump Format", "Open Dumps Folder"};
 std::string RowValue(size_t row, unsigned v) {
@@ -648,7 +663,7 @@ std::string RowValue(size_t row, unsigned v) {
       {"Off", "Low", "High"}, {"Low", "Normal", "High"}, {"Normal", "Deeper", "Deepest"}, {"Original", "Sharp", "HD", "Off"},
       {"60", "90", "120", "144", "165", "180", "240", "Unlimited", "Display Refresh Rate"},
       {"Screen Edges", "Centered 16:9"}, {"Original", "High", "Ultra"}, {"Off", "On"}, {"Off", "On"}, {"Off", "FXAA", "SMAA"},
-      {"Original", "High", "Ultra"}};
+      {"Original", "High", "Ultra"}, {"Off", "On"}, {"Original", "High", "Ultra"}};
   if (row == 3 && v < 4) {  // the window has the game frame's aspect (ultrawide.cpp)
     constexpr unsigned heights[] = {720, 1080, 1440, 2160};
     return std::to_string(outrun::ultrawide::WindowWidth(heights[v])) + "x" + std::to_string(heights[v]);
@@ -775,6 +790,43 @@ std::string GuestPath(uint8_t* base, uint32_t attributes) {
 }
 }  // namespace
 
+// Test scripts: "vpad=<n>" plugs in n SDL virtual gamepads (Xbox layout) or pulls them (0), as a pad
+// plugged in or pulled out mid-race; the SDK's SDL input sees the same add/remove events as for a real pad.
+namespace {
+struct VirtualPads {
+  std::mutex mutex;
+  std::vector<SDL_JoystickID> ids;
+  void Set(int count) {
+    std::lock_guard lock(mutex);
+    count = std::clamp(count, 0, 4);
+    while (int(ids.size()) > count) {
+      const bool ok = SDL_DetachVirtualJoystick(ids.back());
+      REXLOG_INFO("Test script: virtual pad {} pulled{}", ids.back(), ok ? "" : " (refused)");
+      ids.pop_back();
+    }
+    while (int(ids.size()) < count) {
+      SDL_VirtualJoystickDesc desc;
+      SDL_INIT_INTERFACE(&desc);
+      desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+      desc.vendor_id = 0x045E;   // (an Xbox 360 pad's ids, so SDL maps it as one)
+      desc.product_id = 0x028E;
+      desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+      desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+      desc.name = "OutRun test pad";
+      const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+      REXLOG_INFO("Test script: virtual pad {} plugged in{}", id, id ? "" : fmt::format(" (failed: {})", SDL_GetError()));
+      if (!id) break;
+      ids.push_back(id);
+    }
+  }
+};
+VirtualPads g_virtual_pads;
+const bool g_vpad_hook = [] {
+  outrun::test_script::vpadHandler = [](int count) { g_virtual_pads.Set(count); };
+  return true;
+}();
+}  // namespace
+
 // NtCreateFile through the dispatch table (the game reaches it indirectly):
 // the path is noted, the call goes on unchanged.
 extern "C" REX_FUNC(outrun_player_log_NtCreateFile) {
@@ -868,6 +920,7 @@ void OnSchedulerFrame(bool menu, uint32_t script) {
   if (now - g_candidate_since < (screen == "race" ? 1.0 : 0.25)) return;
   if (screen == g_screen) return;
   if (screen == "pause") { g_paused = true; LogScreen(screen); return; }
+  g_left_pause = g_paused && screen == "race" ? now : -1;
   g_paused = false;
   if (screen.rfind("multiplayer", 0) == 0) g_multiplayer = true;
   if (screen == "main menu" || screen == "title") {  // (a new choice of mode)

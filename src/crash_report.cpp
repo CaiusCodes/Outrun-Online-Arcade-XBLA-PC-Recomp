@@ -121,7 +121,9 @@ void WriteReport(EXCEPTION_POINTERS* ep) {
   char stem[48];
   sprintf_s(stem, "crash-%04d%02d%02d-%02d%02d%02d", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
   wchar_t path[MAX_PATH];
-  swprintf_s(path, L"%s%hs.txt", g_dir, stem);
+  // (a folder too long for the name: no report, rather than swprintf_s ending the process here;
+  // the .dmp name below is as long)
+  if (_snwprintf_s(path, _TRUNCATE, L"%s%hs.txt", g_dir, stem) < 0) return;
   g_file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
   if (g_file == INVALID_HANDLE_VALUE) return;
   sprintf_s(g_report_name, "%s.txt", stem);

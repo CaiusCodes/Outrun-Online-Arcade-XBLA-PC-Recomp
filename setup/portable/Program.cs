@@ -19,6 +19,12 @@ namespace Outrun.Portable {
                 // An update cut off half-way is undone (or finished) before anything else.
                 Outrun.Setup.Updates.RecoverInterrupted(game.Root);
                 // --prepare / --play: RecompLauncher (recomplauncher.json). No window.
+                // Its lines in UTF-8, as the Linux .sh writes them (the console code page lost letters such as
+                // ü and テ in a "can't be found" path).
+                if(windowless) {
+                    Console.SetOut(new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false)){AutoFlush=true});
+                    Console.SetError(new StreamWriter(Console.OpenStandardError(),new System.Text.UTF8Encoding(false)){AutoFlush=true});
+                }
                 if(windowless&&args[0]=="--prepare")return LauncherCli.Prepare(game,LauncherCli.GameArgument(args));
                 if(windowless&&args[0]=="--play")return LauncherCli.Play(game);
                 // --update: the game's Help & Options > Check for Updates > Update.

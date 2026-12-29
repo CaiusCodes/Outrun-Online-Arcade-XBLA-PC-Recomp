@@ -39,6 +39,13 @@ inline constexpr uint32_t kSmoothFoliage = 0xFE504380, kSmoothPicture = 0xFE5043
                           kSmoothSmaa = 0xFE504383;
 // Vehicle Detail (Settings, main menu and pause menu; Original, High and Ultra are the texts above): vehicle_detail.cpp.
 inline constexpr uint32_t kVehicleDetail = 0xFE504390;
+// Bloom (Settings, main menu only: Graphics and the pause menu's Settings are full; Off and On are the texts above):
+// the glow the race adds to its picture, native_gpu.cpp bloom_skip.
+inline constexpr uint32_t kBloom = 0xFE504391;
+// Car Shadows (Original, High, Ultra: the texts above; vehicle_detail.h, docs/CAR-SHADOWS.md). Setter 1046 =
+// pc_settings_store.h row 22 (after Bloom's 1045 / row 21 / 0xFE504391).
+// Rows after Bloom in the main menu's Settings and after Vehicle Detail in the pause menu's (pc_menu_patch.cpp).
+inline constexpr uint32_t kCarShadowsSetting = 1046, kCarShadows = 0xFE504392;
 // Button Prompts and Controller Icons (pad_icons.h), in the pause menu's Settings after its rows. Their own
 // setter ids, outside the SettingsValues rows (pc_menu.cpp answers them), and texts.
 inline constexpr uint32_t kButtonPromptsSetting = 1111, kControllerIconsSetting = 1112;
@@ -47,7 +54,7 @@ inline constexpr uint32_t kButtonPromptsText = 0xFE504480, kPromptsAutomatic = 0
                           kControllerIconsText = 0xFE504484, kIconsXbox360 = 0xFE504485, kIconsXbox = 0xFE504486,
                           kIconsPlayStation = 0xFE504487, kIconsNintendo = 0xFE504488, kIconsSteamDeck = 0xFE504489;
 // The Textures card (after Graphics): texture dumps, texture packs and AI textures (texture_packs.h). Its rows are
-// settings 1048-1053 (pc_settings_store.h rows 24-29: after Vehicle Detail's 1044, 1045-1047 kept free). The Texture pack row's folder names are texts the game
+// settings 1048-1053 (pc_settings_store.h rows 24-29: after Vehicle Detail's 1044 and Bloom's 1045, 1046-1047 kept free). The Texture pack row's folder names are texts the game
 // asks for by kPackNameText + i, filled from textures\replacement when the menu is made (kMaxPacks at most).
 inline constexpr uint32_t kTexturesText = 0xFE5043A0, kTexturesDescription = 0xFE5043A1;
 inline constexpr uint32_t kAiTexturesLabel = 0xFE5043A2, kAi2x = 0xFE5043A3, kAi4x = 0xFE5043A4,
@@ -75,7 +82,7 @@ inline constexpr Text kTexts[] = {
     {kAspectAuto, "Auto"}, {kAspect1610, "16:10"}, {kAspect219, "21:9"}, {kAspect329, "32:9"},
     {kHudPosition, "HUD Position"}, {kHudEdges, "Screen Edges"}, {kHudCentred, "Centered 16:9"},
     {kReflections, "Reflections"}, {kReflUltra, "Ultra"}, {kVsyncText, "V-Sync"},
-    {kVehicleDetail, "Vehicle Detail"},
+    {kVehicleDetail, "Vehicle Detail"}, {kBloom, "Bloom"}, {kCarShadows, "Car Shadows"},
     {kSmoothFoliage, "Smooth Foliage"}, {kSmoothPicture, "Smooth Picture"}, {kSmoothFxaa, "FXAA"}, {kSmoothSmaa, "SMAA"},
     {kGraphicsText, "Graphics"},
     {kGraphicsDescription, "Adjust the render scale, filtering, anti-aliasing and smoothing, reflections, HUD and V-Sync."},

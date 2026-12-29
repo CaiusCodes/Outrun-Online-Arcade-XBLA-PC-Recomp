@@ -63,8 +63,8 @@ namespace Outrun.Setup {
     internal static class Updates {
         internal const string NewSuffix=".update-new",OldSuffix=".update-old";
         internal const string LauncherName="OutRun Online Arcade.exe",ReleaseFolder="OutRun Online Arcade";
-        static readonly string[] ProtectedFolders={"assets","userdata","cache","logs",".update"};
-        static readonly string[] ProtectedFiles={"outrun.toml","pc-settings.toml","multiplayer-settings.toml","wheel.toml","import-manifest.json","userdata-location.txt",".import-journal.json",".import.lock",".update-journal.txt"};
+        static readonly string[] ProtectedFolders={"assets","userdata","cache","logs","textures","screenshots",".update"};
+        static readonly string[] ProtectedFiles={"outrun.toml","pc-settings.toml","multiplayer-settings.toml","wheel.toml","input-bindings.toml","import-manifest.json","userdata-location.txt",".import-journal.json",".import.lock",".update-journal.txt"};
         [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern bool MoveFileEx(string a,string b,uint flags);
 
         // ------------------------------------------------------------ log --
@@ -274,8 +274,14 @@ namespace Outrun.Setup {
                 }catch(Exception ex){
                     if(!(ex is IOException||ex is UnauthorizedAccessException))throw;
                     log("Update: could not replace "+rel+" ("+ex.Message+"); putting back the "+done.Count+" files already replaced");
-                    Rollback(root,done,had);
+                    bool putBack=Rollback(root,done,had);
                     unstage();
+                    // (A file that couldn't be put back keeps the journal: the next launcher start puts it back, rather
+                    // than the leftover scan deleting its .update-old and leaving new and old program files mixed.)
+                    if(!putBack){
+                        log("Update: some files could not be put back yet; the next start of the launcher puts them back");
+                        throw new UpdateException("could not replace "+rel+" (is a file in use?). Some files could not be put back yet: close the game and start the launcher again to finish putting them back");
+                    }
                     try{File.Delete(JournalPath(root));}catch(IOException){}
                     throw new UpdateException("could not replace "+rel+" (is a file in use?). Every file was put back; nothing was changed");
                 }
@@ -286,14 +292,17 @@ namespace Outrun.Setup {
             try{File.Delete(JournalPath(root));}catch(IOException){}
         }
 
-        static void Rollback(string root,IEnumerable<string> swapped,Dictionary<string,bool> had) {
+        // False: a file could not be put back (it stays as .update-old beside the new one).
+        static bool Rollback(string root,IEnumerable<string> swapped,Dictionary<string,bool> had) {
+            bool all=true;
             foreach(string rel in swapped.Reverse()){
                 string target=Paths.Child(root,rel),old=target+OldSuffix;
                 try{
                     if(File.Exists(old)){Swap(old,target);}
                     else if(!had[rel]&&File.Exists(target))File.Delete(target);
-                }catch(IOException){}catch(UnauthorizedAccessException){}
+                }catch(IOException){all=false;}catch(UnauthorizedAccessException){all=false;}
             }
+            return all;
         }
 
         // At every launcher start: an update cut off half-way is undone (or, if
@@ -309,6 +318,7 @@ namespace Outrun.Setup {
         static void RecoverLocked(string root) {
             string journal=JournalPath(root),work=Path.Combine(root,"resources",".update");
             if(File.Exists(journal)){
+                bool failed=false;
                 var lines=File.ReadAllLines(journal);bool committed=lines.Any(l=>l.Trim()=="committed");
                 var entries=lines.Where(l=>l.Length>2&&l[1]=='\t').Select(l=>Tuple.Create(l[0]=='1',l.Substring(2))).ToList();
                 foreach(var e in entries){
@@ -319,20 +329,34 @@ namespace Outrun.Setup {
                         if(committed){if(File.Exists(old))File.Delete(old);}
                         else if(File.Exists(old)){Swap(old,target);Log(root,"Update: put back "+e.Item2+" (an update was cut off).");}
                         else if(!e.Item1&&File.Exists(target)){File.Delete(target);Log(root,"Update: removed "+e.Item2+" (an update was cut off).");}
-                    }catch(IOException){}catch(UnauthorizedAccessException){}
+                    }catch(IOException){failed=true;}catch(UnauthorizedAccessException){failed=true;}
                 }
+                // (Kept while a file couldn't be put back or removed: tried again at the next start, and the
+                // leftover scan below must not delete .update-old files meanwhile.)
+                if(failed){Log(root,"Update: some files of a cut-off update could not be put back yet; trying again at the next start.");return;}
                 try{File.Delete(journal);}catch(IOException){}
             }
             // Leftover new/old copies in the program folders (never in player data).
             var folders=new List<Tuple<string,SearchOption>>{Tuple.Create(root,SearchOption.TopDirectoryOnly),Tuple.Create(Path.Combine(root,"licenses"),SearchOption.AllDirectories),Tuple.Create(Path.Combine(root,"resources"),SearchOption.TopDirectoryOnly)};
             string resources=Path.Combine(root,"resources");
-            if(Directory.Exists(resources))foreach(string dir in Directory.GetDirectories(resources)){
+            // (A folder the scan can't read - no access, a path too long - is passed over: never a reason for the
+            // launcher not to start.)
+            string[] subfolders;
+            try{subfolders=Directory.Exists(resources)?Directory.GetDirectories(resources):new string[0];}
+            catch(Exception ex){if(!(ex is IOException||ex is UnauthorizedAccessException))throw;subfolders=new string[0];}
+            foreach(string dir in subfolders){
                 string name=Path.GetFileName(dir);
+                // (textures and screenshots: the player's packs, dumps and shots, which no release writes; their
+                // thousands of files were scanned at every start.)
+                if(Is(name,"textures")||Is(name,"screenshots"))continue;
                 if(!ProtectedFolders.Any(f=>Is(name,f))&&!name.StartsWith(".import",StringComparison.OrdinalIgnoreCase))folders.Add(Tuple.Create(dir,SearchOption.AllDirectories));
             }
             foreach(var f in folders){
                 if(!Directory.Exists(f.Item1))continue;
-                foreach(string file in Directory.GetFiles(f.Item1,"*.update-*",f.Item2)){
+                string[] leftovers;
+                try{leftovers=Directory.GetFiles(f.Item1,"*.update-*",f.Item2);}
+                catch(Exception ex){if(!(ex is IOException||ex is UnauthorizedAccessException))throw;continue;}
+                foreach(string file in leftovers){
                     try{
                         if(file.EndsWith(NewSuffix,StringComparison.OrdinalIgnoreCase))File.Delete(file);
                         else if(file.EndsWith(OldSuffix,StringComparison.OrdinalIgnoreCase)){

@@ -37,6 +37,10 @@ REXCVAR_DEFINE_INT32(outrun_vehicle_detail, 0, "OutRun/Graphics",
                      "Vehicle detail: 0 Original, 1 High, 2 Ultra (traffic cars keep their detailed models, and cast "
                      "shadows, further away)")
     .range(0, 2);
+REXCVAR_DEFINE_INT32(outrun_car_shadows, 0, "OutRun/Graphics",
+                     "Car shadows: 0 Original, 1 High, 2 Ultra (the cars' cast shadows drawn from a larger shadow map, "
+                     "filtered; native renderer)")
+    .range(0, 2);
 REXCVAR_DEFINE_DOUBLE(outrun_test_vehicle_scale, 0.0, "OutRun/Diagnostics",
                       "Test: multiply the traffic model distances by this instead of the Vehicle Detail preset "
                       "(0 = the preset); never set in a release");
@@ -70,6 +74,8 @@ constexpr std::array<ShadowReach, 3> kShadows = {{{0, 0, 1}, {130, 32, 2}, {250,
 constexpr uint32_t kLargestMap = 4;  // 4096x4096 (a larger one only if the Render Scale asks for it)
 
 int Preset() { return std::clamp(REXCVAR_GET(outrun_vehicle_detail), 0, 2); }
+// Car Shadows: how many times larger each way the shadow map is drawn on top of Vehicle Detail's (docs/CAR-SHADOWS.md).
+constexpr std::array<uint32_t, 3> kCarShadowMap = {1, 2, 4};
 // (The Classic renderer keeps the game's map: it cannot draw a larger one.)
 ShadowReach Shadows(int preset) {
   static const bool native = rex::cvar::GetFlagByName("gpu_native") != "false";
@@ -103,9 +109,18 @@ uint8_t ModelAt(float depth, int type, float scale) {
 }
 }  // namespace
 
+int outrun::vehicle_detail::CarShadows() {
+  static const bool native = rex::cvar::GetFlagByName("gpu_native") != "false";
+  return native ? std::clamp(REXCVAR_GET(outrun_car_shadows), 0, 2) : 0;
+}
+
+uint32_t outrun::vehicle_detail::ShadowMapScaleFor(uint32_t render_scale, uint32_t map) {
+  return std::max(render_scale, std::min(render_scale * map, kLargestMap));
+}
+
 uint32_t outrun::vehicle_detail::ShadowMapScale(uint32_t render_scale, int preset) {
   const uint32_t map = Shadows(preset < 0 ? Preset() : std::min(preset, 2)).map;
-  return std::max(render_scale, std::min(render_scale * map, kLargestMap));
+  return ShadowMapScaleFor(render_scale, map * kCarShadowMap[size_t(CarShadows())]);
 }
 
 // Traffic car drawer (r3 = car: +0 index, +17 type, +768 depth, +808 model).

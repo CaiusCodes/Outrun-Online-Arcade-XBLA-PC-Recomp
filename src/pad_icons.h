@@ -29,7 +29,7 @@ enum Button : int {
 void Start();
 void Stop();
 
-// Help & Options > Settings. Button Prompts: 0 Automatic (the device used last), 1 Keyboard and Mouse,
+// Help & Options > Button Mapping (bindings_prompt.cpp). Button Prompts: 0 Automatic (the device used last), 1 Keyboard and Mouse,
 // 2 Controller. Controller Icons: 0 Automatic (the kind detected; an Xbox pad keeps the game's own),
 // 1 Xbox 360 (the game's own), 2 Xbox, 3 PlayStation, 4 Nintendo, 5 Steam Deck. Live (the outrun_button_prompts
 // and outrun_controller_icons cvars, saved in pc-settings.toml).

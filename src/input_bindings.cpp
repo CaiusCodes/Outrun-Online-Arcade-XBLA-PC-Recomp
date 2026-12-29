@@ -17,6 +17,11 @@
 #include <mutex>
 #include <sstream>
 
+REXCVAR_DEFINE_BOOL(outrun_pads_player1, true, "OutRun",
+                    "Player 1 is the first connected controller whatever its XInput slot, and in races the other "
+                    "controllers drive too (issue #19: a pedal on an x360ce / XOutput pad). Off = player numbers "
+                    "follow the XInput slots, as before");
+
 namespace outrun::bindings {
 namespace {
 std::mutex mutex;
@@ -190,6 +195,15 @@ int GameConfig() {
   const int value = byte ? int(int8_t(*byte)) : 0;
   return value >= 0 && value < 8 ? value : 0;
 }
+namespace {
+// Background tests, "config=<A-H>" (test_script.h): the game's Configuration set as its Controls screen does.
+[[maybe_unused]] const bool configHook = (outrun::test_script::configHandler = [](int config) {
+  auto* state = rex::system::kernel_state();
+  if (!state || !state->emulator() || !state->emulator()->memory()) return;
+  if (auto* byte = state->emulator()->memory()->TranslateVirtual(kConfigByte)) *byte = uint8_t(config);
+  REXLOG_INFO("Test script: Configuration {}", char('A' + config));
+}, true);
+}  // namespace
 
 void KeyDown(uint16_t vk) {
   vk = NormalizeKey(vk);
@@ -260,6 +274,13 @@ bool ApplyController(rex::input::X_INPUT_STATE* state) {
   if (!Bound(d, kBack)) pass |= in.buttons & kBitBack;
   ToX(Synthesize(PadAmounts(d, in), GameConfig(), pass), *state);
   return true;
+}
+
+bool PadsPlayerOne() { return REXCVAR_GET(outrun_pads_player1); }
+void FoldInto(rex::input::X_INPUT_STATE& into, const rex::input::X_INPUT_STATE& from) {
+  PadState p = FromX(into);
+  FoldPad(p, FromX(from));
+  ToX(p, into);
 }
 
 bool ApplyKeyboard(rex::input::X_INPUT_STATE* state, uint16_t startBits) {

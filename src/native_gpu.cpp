@@ -46,6 +46,7 @@
 #include "pad_icons.h"
 #include "ultrawide.h"
 #include "vehicle_detail.h"
+#include "vertex_locations.h"
 
 #include <algorithm>
 #if defined(__linux__) && defined(__aarch64__)
@@ -356,6 +357,14 @@ REXCVAR_DEFINE_INT32(outrun_reflections, 0, "OutRun/Graphics",
                      "Render Scale applies), 1 High (faces twice the Original's size, mipmapped), 2 Ultra (four "
                      "times, up to 2048, mipmapped)")
     .range(0, 2);
+// Settings > Bloom (main menu, pc-settings.toml; docs/BLOOM.md): the race blurs its picture down to 640x360 and
+// adds it back with a screen blend (sub_820F1AF8: sub_820F1CD0, sub_820F1F70, then sub_820F23E8 draws the add).
+// Off leaves out that last draw only; the sun glare (sub_820E9E30) and lens flare are separate. Either renderer,
+// applied at once.
+REXCVAR_DEFINE_BOOL(outrun_bloom, true, "OutRun/Graphics",
+                    "Bloom: the soft glow the race adds to bright parts of its picture (true as the Xbox 360; false "
+                    "leaves it out; the sun glare stays)");
+thread_local bool g_bloom_skip_draw = false;  // (inside sub_820F23E8 with Bloom Off: its quad is not drawn)
 REXCVAR_DEFINE_INT32(gpu_native_reflection_size, 0, "GPU",
                      "Reflection test: the cube map's face size in pixels (64-4096, a multiple of 64); 0 = from "
                      "outrun_reflections")
@@ -427,7 +436,7 @@ REXCVAR_DEFINE_DOUBLE(gpu_native_interp_vblank_phase, 0.5, "GPU",
 REXCVAR_DEFINE_BOOL(outrun_present_on_refreshes, true, "OutRun/Graphics",
                     "Frame Rate 60 (game frames only) on a screen that isn't 60 Hz or a whole multiple (75, 100, "
                     "144 Hz...): present each game frame a set time before one of the screen's refreshes, so the "
-                    "frames held for an extra refresh stay evenly spaced (Windows, Direct3D 12, V-Sync on)");
+                    "frames held for an extra refresh stay evenly spaced (Windows, V-Sync on; Vulkan with its present thread)");
 REXCVAR_DEFINE_DOUBLE(gpu_native_refresh_margin_ms, 0.0, "GPU",
                       "outrun_present_on_refreshes: how long before a refresh each game frame is presented (0 = "
                       "automatic: 30% of a refresh, 1.5-4 ms)");
@@ -567,6 +576,11 @@ namespace outrun::player_log { void OnSwap(); std::string Where(); rex::ui::Wind
 REXCVAR_DEFINE_STRING(outrun_test_freeze_ai, "0,2,4,0", "OutRun/Diagnostics",
                       "Test freeze: the outrun_ai_textures values shot in turn while the game is held (4p: AI 4x with the "
                       "texture pack on; with any p in the list, the others are shot with it off)");
+REXCVAR_DEFINE_STRING(outrun_test_freeze_flag, "", "OutRun/Diagnostics",
+                      "Test freeze: set this setting (e.g. outrun_bloom) to each outrun_test_freeze_ai value instead of "
+                      "outrun_ai_textures; the shots are <name>-<value>");
+REXCVAR_DEFINE_BOOL(outrun_test_car_shadows_log, false, "OutRun/Diagnostics",
+                    "Test: log textures that lie over the race's shadow map's memory (Car Shadows)");
 namespace outrun::test_script { bool TakeFreezeRequest(std::string& name); void Shot(const std::string& name); }
 
 using namespace plume;
@@ -740,6 +754,7 @@ uint32_t vk_location(uint32_t usage, uint32_t index) {
     case 0 * 16 + 0: return 0;    // Position
     case 0 * 16 + 1: return 15;
     case 3 * 16 + 0: return 1;    // Normal
+    case 3 * 16 + 1: return outrun::vertex_locations::kNormal1;  // (moved in the shader too: load_cached_shader)
     case 6 * 16 + 0: return 2;    // Tangent
     case 7 * 16 + 0: return 3;    // Binormal
     case 5 * 16 + 0: case 5 * 16 + 1: case 5 * 16 + 2: case 5 * 16 + 3: return 4 + index;  // TexCoord 0-3
@@ -836,6 +851,8 @@ struct ResolvedTexture {
   // reads its depth that way to rebuild it in EDRAM): made from `texture` when
   // sampled through such a view (depth_words_slot).
   bool is_depth = false;
+  // The race's shadow map (a depth resolve of the 1024x1024 depth-only pair): Car Shadows filters it.
+  bool shadow_map = false;
   std::unique_ptr<RenderTexture> words;
   std::unique_ptr<RenderDescriptorSet> words_set;
   RenderTexture* words_src = nullptr;
@@ -1244,10 +1261,13 @@ struct Reflections {
 // Target pixels per guest pixel for a surface pair: the Render Scale, or more for the race's shadow map (a 1024x1024
 // depth surface bound without a colour one) when Vehicle Detail makes that map cover more road.
 // Below 1x (outrun_render_percent) the shadow map keeps the Render Scale: those GPUs are the slow ones.
-SceneScale pair_scale(uint32_t rt, uint32_t depth) {
-  if (rt || !depth || g_scene_scale.percent < 100) return g_scene_scale;
+bool is_shadow_pair(uint32_t rt, uint32_t depth) {
+  if (rt || !depth) return false;
   const uint32_t d = g32(depth + 36);
-  if (((d >> 18) & 0x3FFF) != 1023 || ((d >> 3) & 0x7FFF) != 1023) return g_scene_scale;
+  return ((d >> 18) & 0x3FFF) == 1023 && ((d >> 3) & 0x7FFF) == 1023;
+}
+SceneScale pair_scale(uint32_t rt, uint32_t depth) {
+  if (g_scene_scale.percent < 100 || !is_shadow_pair(rt, depth)) return g_scene_scale;
   return SceneScale{outrun::vehicle_detail::ShadowMapScale(g_scene_scale.percent / 100) * 100};
 }
 
@@ -1964,6 +1984,10 @@ struct PresentQueue {
   // replay's fence seen signalled and its pixels copied; the real one: when it was queued) - exact
   // when this thread waited for it, at most that otherwise. interp_adapt takes them (under `mutex`).
   std::vector<float> needs;
+  // outrun_present_on_refreshes on Vulkan (no GPU timestamps): for each paced game frame, from its moment to
+  // its pixels in a presenter buffer and its present call done (the present thread; refresh_pace_note_end
+  // takes them on the game thread, under `mutex`).
+  std::vector<float> paced_ends;
   uint32_t n = 0;
   // Shared frames queued or being presented (never written while so), whether the front item is
   // being presented, and pictures dropped (the thread fell behind: a later one was due already,
@@ -2079,7 +2103,7 @@ void present_thread_main() {
       g_pq.busy = true;
     }
     bool late_gpu = false;
-    double vk_done = 0, vk_copy_ms = -1, need = -1e9, gpu_wait = -1;
+    double vk_done = 0, vk_copy_ms = -1, need = -1e9, gpu_wait = -1, vk_ready = 0;
     uint32_t vk_slot = UINT32_MAX;  // (g_vk_async: the presenter buffer holding this picture's pixels)
     if (it.wait || (g_vk_async && g_vulkan)) {
       // Vulkan: an in-between picture (g_vk_async: any picture): its GPU work, then its pixels into a
@@ -2112,6 +2136,7 @@ void present_thread_main() {
         vk_copy(it.k);
       }
       const double ready = now_ms();
+      vk_ready = ready;
       vk_copy_ms = ready - vk_done;
       if (g_vk_async) {
         g_pq.gpu_wait_sum += gpu_wait;
@@ -2165,6 +2190,12 @@ void present_thread_main() {
       else present_to_presenter(it.k);
       note_picture();
       const double call = now_ms() - t;
+      // (Vulkan, a game frame paced by outrun_present_on_refreshes (it has its moment): when it could have been
+      // shown at the earliest - its pixels ready and the present call's time - for the pacing's lead.)
+      if (g_vk_async && it.real && it.seq && it.moment > 0 && it.lead < 0 && vk_ready > 0) {
+        std::lock_guard<std::mutex> lock(g_pq.mutex);
+        if (g_pq.paced_ends.size() < 256) g_pq.paced_ends.push_back(float(vk_ready + call - it.moment));
+      }
       g_pq.call_sum += call;
       g_pq.call_hi = std::max(g_pq.call_hi, call);
       if (late_gpu && REXCVAR_GET(gpu_native_interp_late_log) > 0) log_late_picture(it, t, vk_done);
@@ -3895,6 +3926,13 @@ void parse_vertex_inputs(const std::vector<uint8_t>& blob, HostShader& hs, uint3
   hs.parsed_live = live_micro;
 }
 
+// A Vulkan vertex shader's inputs below location 16 (vertex_locations.h).
+void lower_vertex_locations(std::vector<uint8_t>& spirv, uint64_t hash) {
+  if (outrun::vertex_locations::Lower(spirv) == outrun::vertex_locations::Result::kTaken)
+    REXKRNL_WARN("ORNATIVE shader {:016X} reads both TEXCOORD6 and NORMAL1: vertex location {} is taken", hash,
+                 outrun::vertex_locations::kNormal1);
+}
+
 // <hash>.vs|ps.final.dxil (boot shaders translated locally may lack the kind)
 // and its .cbsize from the shader cache.
 RenderShader* load_cached_shader(HostShader& hs, bool vertex) {
@@ -3902,6 +3940,7 @@ RenderShader* load_cached_shader(HostShader& hs, bool vertex) {
     static thread_local std::vector<uint8_t> code;
     int64_t cb = -1;
     if (outrun::native_shaders::Cached(hs.hash, vertex, code, cb)) {
+      if (g_vulkan && vertex) lower_vertex_locations(code, hs.hash);
       hs.shader = g.device->createShader(code.data(), code.size(), "main",
                                          g_vulkan ? RenderShaderFormat::SPIRV : RenderShaderFormat::DXIL);
       if (hs.shader) {
@@ -3923,6 +3962,7 @@ RenderShader* load_cached_shader(HostShader& hs, bool vertex) {
     std::fseek(f, 0, SEEK_SET);
     std::fread(dxil.data(), 1, dxil.size(), f);
     std::fclose(f);
+    if (g_vulkan && vertex) lower_vertex_locations(dxil, hs.hash);
     hs.shader = g.device->createShader(dxil.data(), dxil.size(), "main",
                                        g_vulkan ? RenderShaderFormat::SPIRV : RenderShaderFormat::DXIL);
     if (!hs.shader) continue;
@@ -5208,6 +5248,7 @@ struct Made {
 std::mutex g_cache_mutex;
 std::unordered_map<uint64_t, std::shared_ptr<const Made>> g_cache;
 std::unordered_set<uint64_t> g_building;
+std::unordered_set<uint64_t> g_failed;  // (not decodable: the game's own texture, never built again)
 
 uint64_t cache_key(uint64_t hash, int mode) { return hash ^ (uint64_t(mode) << 60); }
 
@@ -5319,7 +5360,12 @@ void build(const Texture& e, std::array<uint32_t, 6> f, uint32_t addr, int mode)
   if (mode != 3 && !made->rgba.empty()) bleed(made->rgba, made->w, made->h);
   std::lock_guard<std::mutex> lock(g_cache_mutex);
   g_building.erase(cache_key(e.hash, mode));
-  if (made->rgba.empty()) return;  // (not decodable: the game's own stays)
+  if (made->rgba.empty()) {  // (not decodable: the game's own stays; not tried again each frame on a new thread)
+    if (g_failed.insert(cache_key(e.hash, mode)).second)
+      REXKRNL_WARN("ORNATIVE HUD texture {:016X} ({}) for mode {}: not decodable, the game's own is used", e.hash,
+                   e.name, mode);
+    return;
+  }
   REXKRNL_INFO("ORNATIVE HUD texture {:016X} ({}) for mode {}: {}x{} in {:.0f} ms", e.hash, e.name, mode, made->w,
                made->h, now_ms() - t0);
   g_cache[cache_key(e.hash, mode)] = std::move(made);
@@ -5342,9 +5388,9 @@ bool prepare(const uint32_t* f, uint32_t addr, uint32_t tex, uint64_t content, P
       p.hud_mode = int8_t(m);
       return true;
     }
-    pending = true;
     std::lock_guard<std::mutex> lock(g_cache_mutex);
-    if (g_building.insert(cache_key(content, m)).second) {
+    pending = !g_failed.count(cache_key(content, m));
+    if (pending && g_building.insert(cache_key(content, m)).second) {
       std::array<uint32_t, 6> ff;
       std::copy(f, f + 6, ff.begin());
       std::thread([e, ff, addr, m] { place_thread(false); build(*e, ff, addr, m); }).detach();
@@ -5630,6 +5676,21 @@ const ResolvedTexture* resolved_for(uint32_t tex) {
   return nullptr;
 }
 
+// The race's shadow map as a draw samples it: the resolve's own texture object only (another texture over the
+// same memory is something else to the game: Car Shadows leaves it alone).
+const ResolvedTexture* shadow_map_texture(uint32_t tex) {
+  const auto r = g.resolved.find(tex);
+  if (r == g.resolved.end() || !r->second.shadow_map) {
+    if (REXCVAR_GET(outrun_test_car_shadows_log) && tex)
+      if (const ResolvedTexture* a = resolved_for(tex); a && a->shadow_map) {
+        static int logged = 0;
+        if (logged++ < 8) REXKRNL_INFO("ORNATIVE car shadows: texture {:08X} lies over the shadow map's memory (left alone)", tex);
+      }
+    return nullptr;
+  }
+  return &r->second;
+}
+
 uint32_t texture_slot(uint32_t tex, bool may_commit = false) {
   if (!tex) return 0;
   const auto r = g.resolved.find(tex);
@@ -5844,7 +5905,8 @@ uint32_t sampler_slot(uint32_t dev, uint32_t sampler, uint32_t tex) {
   if (!tex) return 0;
   const uint32_t fetch = dev + 1152 + sampler * 24;
   const uint32_t d0 = g32(fetch), d3 = g32(fetch + 12), d4 = g32(fetch + 16);
-  const uint32_t clamp_x = (d0 >> 10) & 7, clamp_y = (d0 >> 13) & 7, mag = (d3 >> 19) & 3, min = (d3 >> 21) & 3;
+  const uint32_t clamp_x = (d0 >> 10) & 7, clamp_y = (d0 >> 13) & 7;
+  uint32_t mag = (d3 >> 19) & 3, min = (d3 >> 21) & 3;  // (Car Shadows may make them linear)
   int32_t bias = int32_t(d4 << 10) >> 22;  // bits 12-21, sign-extended
   // An enlarged HUD texture (Settings > HUD): the game samples its base level
   // only (base map); minified at low resolutions that would shimmer, so its
@@ -5880,6 +5942,17 @@ uint32_t sampler_slot(uint32_t dev, uint32_t sampler, uint32_t tex) {
       mip_min = 0;
       mip_max = r->levels - 1;
       bias = 0;
+    }
+  // Car Shadows High / Ultra: the race's shadow map is read linearly (its shaders' four taps make a tent
+  // filter of that; native_shaders.cpp car_shadow_filter). Original: the game's sampler.
+  if (outrun::vehicle_detail::CarShadows() > 0 && (mag != 1 || min != 1))
+    if (const ResolvedTexture* r = shadow_map_texture(tex)) {
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        REXKRNL_INFO("ORNATIVE car shadows: shadow map {:08X} sampled with mag {} min {} mip {}: linear", tex, mag, min, mip);
+      }
+      mag = min = 1;
     }
   // Texture Filtering: off, 2x, 4x, 8x, 16x (the sampler key holds it, so a
   // change makes new samplers as states come up).
@@ -6589,6 +6662,17 @@ void set_common_state(uint32_t dev) {
     const float none = 0.0f;
     std::memcpy(&sh[68], &none, 4);
   }
+  // Car Shadows (c19.x / c19.y): the shadow map's descriptor index when this draw reads it, and the filter
+  // (0 Original: the shaders fetch as before; native_shaders.cpp car_shadow_filter).
+  sh[76] = 0xFFFFFFFFu;
+  if (const int cs = outrun::vehicle_detail::CarShadows(); cs > 0)
+    for (uint32_t s = 0; s < 16; ++s)
+      if (g_textures[s] && sh[s])
+        if (shadow_map_texture(g_textures[s])) {
+          sh[76] = sh[s];
+          sh[77] = uint32_t(cs);
+          break;
+        }
   sh[64] = (g32(dev + kDevVsBools) & 0xFFFF) | ((g32(dev + kDevPsBools) & 0xFFFF) << 16);  // g_Booleans
   sh[65] = 0;  // g_SwappedTexcoords (16-bit components are fixed on upload)
   sh[69] = g_spec_bits | (g_foliage_a2c && REXCVAR_GET(gpu_native_foliage_test) != 2 ? 8u : 0u);  // g_NativeSpecConstants (c17.y; bit 3 Smooth foliage)
@@ -6907,13 +6991,13 @@ void warm_pipelines() {
       if (r.alpha_to_mask == 2 && (r.samples <= 1 || !REXCVAR_GET(gpu_native_smooth_foliage))) continue;
       if (seen.insert(XXH3_64bits(&r, sizeof(r))).second) unique.push_back(r);
     }
-    // The race's shadow map at Vehicle Detail High and Ultra, where it is drawn larger than the Render Scale (make_record).
-    // Only its pipelines have a slope bias (the shipped list's 11).
+    // The race's shadow map at Vehicle Detail High and Ultra and Car Shadows High and Ultra, where it is drawn larger than
+    // the Render Scale (make_record): every size they can ask for. Only its pipelines have a slope bias (the shipped list's 11).
     for (size_t i = 0, n = unique.size(); i < n; ++i) {
       if (unique[i].slope_bias == 0.0f || g_scene_scale.percent < 100) continue;  // (below 1x: see pair_scale)
-      for (int preset = 1; preset <= 2; ++preset) {
+      for (uint32_t map = 2; map <= 16; map *= 2) {
         PipeRecord r = unique[i];
-        r.slope_bias *= float(outrun::vehicle_detail::ShadowMapScale(g_scene_scale.percent / 100, preset)) / float(g_scene_scale);
+        r.slope_bias *= float(outrun::vehicle_detail::ShadowMapScaleFor(g_scene_scale.percent / 100, map)) / float(g_scene_scale);
         if (seen.insert(XXH3_64bits(&r, sizeof(r))).second) unique.push_back(r);
       }
     }
@@ -8132,12 +8216,14 @@ bool test_freeze() {
   static bool active = false;
   static std::string name;
   static std::vector<std::pair<int, std::string>> plan;  // (value, shot name); value + 100: with the texture pack
+  static std::vector<std::string> flag_values;            // (each value as written, for outrun_test_freeze_flag)
   static bool packs = false;  // (a "p" value in the list: the pack row switched too)
   static uint32_t frame = 0, done = 0;
   static uint64_t steps0 = 0;
   if (!active) {
     if (!outrun::test_script::TakeFreezeRequest(name)) return false;
     plan.clear();
+    flag_values.clear();
     std::string list = REXCVAR_GET(outrun_test_freeze_ai);
     for (size_t p = 0; p <= list.size();) {
       const size_t q = std::min(list.find(',', p), list.size());
@@ -8147,6 +8233,11 @@ bool test_freeze() {
       std::string label = (v % 100 ? "ai" + std::to_string(v % 100) : "off") + (pack ? "-pack" : "");
       int seen = 0;
       for (const auto& e : plan) seen += e.first == v;
+      if (!REXCVAR_GET(outrun_test_freeze_flag).empty()) {  // (another setting's values: named by their text)
+        label = token;
+        seen = int(std::count(flag_values.begin(), flag_values.end(), token));
+      }
+      flag_values.push_back(token);
       if (seen) label += std::to_string(seen + 1);
       plan.emplace_back(v, name + "-" + label);
       p = q + 1;
@@ -8171,7 +8262,9 @@ bool test_freeze() {
   for (int i = 0; i < 8; ++i) a[i] = uint8_t(v >> (56 - 8 * i));
   // Each value: set at its first frame, shot 30 frames later the first time, 240 after a switch.
   if (!release) {
-    if (frame == 0 && done < plan.size()) {
+    if (frame == 0 && done < plan.size() && !REXCVAR_GET(outrun_test_freeze_flag).empty()) {
+      rex::cvar::SetFlagByName(REXCVAR_GET(outrun_test_freeze_flag), flag_values[done]);
+    } else if (frame == 0 && done < plan.size()) {
       rex::cvar::SetFlagByName("outrun_ai_textures", std::to_string(plan[done].first % 100));
       if (packs) rex::cvar::SetFlagByName("outrun_custom_textures", plan[done].first >= 100 ? "true" : "false");
     }
@@ -9217,7 +9310,8 @@ struct RefreshPace {
   double submit = 0;     // the game thread's submit, from the frame's moment (smoothed)
   // Direct3D 12: the lead follows each frame's GPU work end (its timestamp) from its moment: up at once (by 2 ms
   // at most a frame) when one would have ended within 1 ms of its refresh, down every 2 s towards the most the
-  // last 2 s needed. (Vulkan: no timestamps here; from the smoothed submit and GPU time.)
+  // last 2 s needed. (Vulkan: no timestamps; the same from when the present thread had each frame's pixels in a
+  // presenter buffer and its present call done, PresentQueue::paced_ends.)
   bool timed = false;
   double margin = 3.0;   // (the margin last used)
   double recent_hi = 0;  // (the most the lead needed in the last 2 s)
@@ -9232,9 +9326,10 @@ struct RefreshPace {
 // Whether outrun_present_on_refreshes applies now (Frame Rate 60 or a 60 Hz Display Refresh Rate).
 bool refresh_pace_wanted() {
 #if defined(_WIN32)
-  // (Direct3D 12 only: Vulkan's pictures come back through system memory and are copied on the present thread,
-  // whose timing varies more than the choice this makes; measured no better there.)
-  if (!REXCVAR_GET(outrun_present_on_refreshes) || !g.out.presenter || g_vulkan) return false;
+  // (Vulkan: with its present thread (gpu_native_vk_present_thread), which waits for each picture's GPU work,
+  // copies it into a presenter buffer and presents it at its time; the lead follows when that was done
+  // (PresentQueue::paced_ends). Without it pictures are presented on the game thread: as before.)
+  if (!REXCVAR_GET(outrun_present_on_refreshes) || !g.out.presenter || (g_vulkan && !g_vk_async)) return false;
   // (Tearing: presents aren't held for a refresh at all. Off: V-Sync off, or tearing asked for.)
   if (rex::cvar::GetFlagByName("vsync") != "true" || rex::cvar::GetFlagByName("outrun_present_allow_tearing") == "true")
     return false;
@@ -11118,6 +11213,16 @@ void present_frame_finish(double p0, double p1, double p2, double p3) {
     }
     g_interp.timed[g.slot] = 0;
   }
+  if (g_vulkan && g_vk_async) {  // outrun_present_on_refreshes' lead on Vulkan: from the present thread
+    static std::vector<float> ends;
+    {
+      std::lock_guard<std::mutex> lock(g_pq.mutex);
+      ends.swap(g_pq.paced_ends);
+    }
+    for (const float e : ends)
+      if (e > -5.0f && e < 50.0f) refresh_pace_note_end(e);
+    ends.clear();
+  }
   if (finished || !g.pending[g.slot]) harvest_queries(g.slot);
   if (!g.pending[g.slot]) refl_harvest_time(g.slot);
   g.present_ms[0] = p1 - p0; g.present_ms[1] = p3 - p2; g.present_ms[2] = p4 - p3; g.present_ms[3] = now_ms() - p4;
@@ -11364,6 +11469,7 @@ void native_depth_resolve(uint32_t dest) {
   }
   ResolvedTexture& r = g.resolved[dest];
   r.is_depth = true;
+  r.shadow_map = is_shadow_pair(g.guest_rt, g.guest_depth);
   // Other guest textures over its memory (an A8R8G8B8 view of the words) find it.
   if (const uint32_t base = g32(dest + 32) & 0xFFFFF000u) g.resolved_base[base] = dest;
   if (!g.depth_written || !depth_copy_on()) {  // every texel is the clear value
@@ -13165,6 +13271,7 @@ extern "C" REX_FUNC(sub_82286370) {
 // neither BeginVertices nor EndVertices itself).
 extern "C" REX_FUNC(sub_82285D70) {
   if (xenos_test_skip(ctx.r3.u32)) return;
+  if (g_bloom_skip_draw) return;  // (Bloom Off: the glow's quad, sub_820F23E8 below)
   XenosTestMask test_mask(ctx, base);
   if (NATIVE_ON()) native_draw(ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, nullptr, 0, 0, ctx.r6.u32, ctx.r7.u32);
   __imp__sub_82285D70(ctx, base);
@@ -13244,6 +13351,16 @@ extern "C" REX_FUNC(sub_822989A0) {
     }
   }
   __imp__sub_822989A0(ctx, base);
+}
+
+// The race's bloom added to its picture (outrun_bloom above): Bloom Off runs the function as usual (render
+// target, viewport, depth surface, texture, shaders and render states set and put back as with On) but leaves
+// out its one draw, the quad (DrawVerticesUP, below). Its blur passes still run (their 640x360 texture is read
+// only here).
+extern "C" REX_FUNC(sub_820F23E8) {
+  g_bloom_skip_draw = !REXCVAR_GET(outrun_bloom);
+  __imp__sub_820F23E8(ctx, base);
+  g_bloom_skip_draw = false;
 }
 
 // The car reflection's pass (docs/REFLECTIONS.md): six faces drawn and resolved into the cube.

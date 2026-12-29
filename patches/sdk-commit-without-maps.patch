@@ -1,0 +1,19 @@
+diff --git a/src/core/memory_posix.cpp b/src/core/memory_posix.cpp
+--- a/src/core/memory_posix.cpp
++++ b/src/core/memory_posix.cpp
+@@ -316,3 +316,15 @@
+ #endif
+ 
++#if REX_PLATFORM_LINUX
++  // The usual commit, on memory already reserved: mprotect alone. It fails with ENOMEM when part of the
++  // range is not mapped, so reading all of /proc/self/maps first (IsRangeFullyMapped, on every kernel) is
++  // not needed. The game commits memory several times for one sound effect; on a phone each hit against a
++  // barrier froze the picture for 0.1 to 0.25 s.
++  if (base_address &&
++      (allocation_type == AllocationType::kCommit || allocation_type == AllocationType::kReserveCommit) &&
++      mprotect(base_address, length, static_cast<int>(prot_requested)) == 0) {
++    return base_address;
++  }
++#endif
++
+   void* result = mmap(base_address, length, prot_initial, flags, -1, 0);

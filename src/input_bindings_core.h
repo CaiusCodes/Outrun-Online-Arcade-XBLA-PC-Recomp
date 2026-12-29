@@ -169,6 +169,32 @@ struct PadState {
   int16_t lx = 0, ly = 0, rx = 0, ry = 0;
 };
 
+// Issue #19 (controller_presence.h). The SDK gives an XInput pad its XInput slot as the player number, so a
+// lone x360ce / XOutput pad (ViGEmBus, often on slot 2 or later) was the game's player 2, and a race started
+// with the keyboard or mouse never read its triggers. Game pad `p` (0-3) reads the p-th connected SDL slot
+// (bit i of `connected` = slot i); past the connected ones, the empty slots in order (read as not connected).
+inline uint32_t PadSlot(uint32_t connected, uint32_t p) {
+  if (p >= 4) return p;
+  uint32_t n = 0;
+  for (uint32_t i = 0; i < 4; ++i)
+    if ((connected >> i & 1) && n++ == p) return i;
+  for (uint32_t i = 0; i < 4; ++i)
+    if (!(connected >> i & 1) && n++ == p) return i;
+  return p;
+}
+// In a race player 1 also gets the other pads' input (OutRun has one local player): a pedal on a second
+// virtual pad drives too. Buttons add up, triggers and sticks take the larger.
+inline void FoldPad(PadState& into, const PadState& from) {
+  auto stick = [](int16_t a, int16_t b) { return std::abs(int(a)) >= std::abs(int(b)) ? a : b; };
+  into.buttons |= from.buttons;
+  into.lt = std::max(into.lt, from.lt);
+  into.rt = std::max(into.rt, from.rt);
+  into.lx = stick(into.lx, from.lx);
+  into.ly = stick(into.ly, from.ly);
+  into.rx = stick(into.rx, from.rx);
+  into.ry = stick(into.ry, from.ry);
+}
+
 // How far a controller input is pressed, 0..1 (sticks: that direction only).
 inline float PadValue(const PadState& s, Pad p) {
   auto dir = [](int v, int sign) { return std::clamp(float(v * sign) / 32767.f, 0.f, 1.f); };

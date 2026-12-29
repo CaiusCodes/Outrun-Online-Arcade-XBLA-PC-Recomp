@@ -128,6 +128,24 @@ int main() {
   const std::string plain = FormatFile(DeviceBindings{}, DeviceBindings{}, Name);
   CHECK(plain.find("keyboard_custom = false") != std::string::npos && plain.find("accelerate") == std::string::npos);
 
+  // Issue #19: a lone pad on XInput slot 2 is player 1; the empty slots follow the connected ones.
+  CHECK(PadSlot(0b0001, 0) == 0 && PadSlot(0b0001, 1) == 1);
+  CHECK(PadSlot(0b0010, 0) == 1 && PadSlot(0b0010, 1) == 0 && PadSlot(0b0010, 2) == 2);
+  CHECK(PadSlot(0b0100, 0) == 2 && PadSlot(0b0100, 1) == 0 && PadSlot(0b0100, 3) == 3);
+  CHECK(PadSlot(0b0110, 0) == 1 && PadSlot(0b0110, 1) == 2 && PadSlot(0b0110, 2) == 0);
+  CHECK(PadSlot(0b1111, 3) == 3 && PadSlot(0, 2) == 2 && PadSlot(0b0001, 7) == 7);
+  for (uint32_t mask = 0; mask < 16; ++mask) {  // every slot read by exactly one player
+    uint32_t seen = 0;
+    for (uint32_t p = 0; p < 4; ++p) seen |= 1u << PadSlot(mask, p);
+    CHECK(seen == 0xF);
+  }
+  // The other pads fold into player 1: the second pad's pedal (RT) counts, buttons add up.
+  PadState p1, p2;
+  p1.buttons = kBitA; p1.lt = 10; p1.lx = -3000;
+  p2.buttons = kBitStart; p2.rt = 200; p2.lx = 1000; p2.ry = -32768;
+  FoldPad(p1, p2);
+  CHECK(p1.buttons == (kBitA | kBitStart) && p1.rt == 200 && p1.lt == 10 && p1.lx == -3000 && p1.ry == -32768);
+
   if (failures) return 1;
   std::printf("input bindings: all checks passed\n");
   return 0;

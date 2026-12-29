@@ -10,10 +10,16 @@
 #include <system_error>
 
 namespace outrun::userdata_location {
-inline std::filesystem::path Resolve(const std::filesystem::path& resources) {
+// The folder used, and the folder userdata-location.txt names when it could not be used (empty: none named, or
+// it was used), so the log can say why the default folder holds the saves this time (a drive not plugged in).
+struct Choice {
+  std::filesystem::path path;
+  std::filesystem::path unusable;
+};
+inline Choice Choose(const std::filesystem::path& resources) {
   const auto fallback = resources / "userdata";
   std::ifstream file(resources / "userdata-location.txt", std::ios::binary);
-  if (!file) return fallback;
+  if (!file) return {fallback, {}};
   std::string line;
   std::getline(file, line);
   if (line.size() >= 3 && static_cast<unsigned char>(line[0]) == 0xEF &&
@@ -21,17 +27,18 @@ inline std::filesystem::path Resolve(const std::filesystem::path& resources) {
     line.erase(0, 3);
   while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ' || line.back() == '\t'))
     line.pop_back();
-  if (line.empty()) return fallback;
+  if (line.empty()) return {fallback, {}};
   std::filesystem::path chosen;
   try {
     chosen = std::filesystem::path(std::u8string(line.begin(), line.end()));
   } catch (...) {
-    return fallback;
+    return {fallback, {}};
   }
-  if (!chosen.is_absolute()) return fallback;
+  if (!chosen.is_absolute()) return {fallback, chosen};
   std::error_code error;
   std::filesystem::create_directories(chosen, error);
-  if (!std::filesystem::is_directory(chosen, error)) return fallback;
-  return chosen;
+  if (!std::filesystem::is_directory(chosen, error)) return {fallback, chosen};
+  return {chosen, {}};
 }
+inline std::filesystem::path Resolve(const std::filesystem::path& resources) { return Choose(resources).path; }
 }  // namespace outrun::userdata_location

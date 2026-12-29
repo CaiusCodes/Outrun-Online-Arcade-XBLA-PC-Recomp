@@ -26,6 +26,11 @@
 #include <rex/logging.h>
 #include <SDL3/SDL.h>
 #include <imgui.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -145,6 +150,70 @@ bool PadActive(SDL_Gamepad* pad) {
   return false;
 }
 
+#ifdef _WIN32
+// Windows: outrun.exe links its own copy of SDL (the SDK's is inside rexruntime.dll and not exported), and
+// nothing started that copy's gamepads or windows, so it saw no real controller and no key: the prompts
+// stayed the keyboard's with a pad in hand (found 27 Dec 2026: SDL_WasInit(SDL_INIT_GAMEPAD) was 0 here).
+// This copy now reads pads itself through XInput and DirectInput only: no raw input (one registration per
+// process; it would take the SDK's), no HIDAPI, GameInput or WGI (they would open PlayStation and Switch pads
+// a second time and send them set-up reports). Its events are off: Poll updates the pads itself.
+bool g_own_sdl = false;
+std::vector<SDL_Gamepad*> g_opened;
+
+void StartOwnSdl() {
+  SDL_SetHint(SDL_HINT_JOYSTICK_RAWINPUT, "0");
+  SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+  SDL_SetHint(SDL_HINT_JOYSTICK_GAMEINPUT, "0");
+  SDL_SetHint(SDL_HINT_JOYSTICK_WGI, "0");
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+  g_own_sdl = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+  if (!g_own_sdl) {
+    REXLOG_WARN("Controller icons: controllers cannot be read ({}); the prompts follow Button Prompts", SDL_GetError());
+    return;
+  }
+  SDL_SetJoystickEventsEnabled(false);
+  SDL_SetGamepadEventsEnabled(false);
+}
+
+void StopOwnSdl() {
+  for (SDL_Gamepad* pad : g_opened) SDL_CloseGamepad(pad);
+  g_opened.clear();
+  if (g_own_sdl) SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
+  g_own_sdl = false;
+}
+
+// The pads now connected, opened here (so their buttons can be read); pads gone are closed.
+void UpdateOwnSdl() {
+  if (!g_own_sdl) return;
+  SDL_UpdateGamepads();
+  for (auto it = g_opened.begin(); it != g_opened.end();) {
+    if (SDL_GamepadConnected(*it)) { ++it; continue; }
+    SDL_CloseGamepad(*it);
+    it = g_opened.erase(it);
+  }
+  int count = 0;
+  SDL_JoystickID* ids = SDL_GetGamepads(&count);
+  for (int i = 0; ids && i < count; ++i)
+    if (!SDL_GetGamepadFromID(ids[i]))
+      if (SDL_Gamepad* pad = SDL_OpenGamepad(ids[i])) g_opened.push_back(pad);
+  SDL_free(ids);
+}
+
+// A key (not a modifier, function key, Print Screen or lock key) or a mouse button, with the game's window in front.
+bool KeyboardActive() {
+  const HWND front = GetForegroundWindow();
+  DWORD process = 0;
+  if (!front || !GetWindowThreadProcessId(front, &process) || process != GetCurrentProcessId()) return false;
+  for (int vk = 0x01; vk <= 0xFE; ++vk) {
+    if (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || (vk >= VK_LSHIFT && vk <= VK_RMENU) || vk == VK_LWIN ||
+        vk == VK_RWIN || vk == VK_APPS || (vk >= VK_F1 && vk <= VK_F24) || vk == VK_SNAPSHOT || vk == VK_CAPITAL ||
+        vk == VK_NUMLOCK || vk == VK_SCROLL || vk == 0x07 || (vk >= 0x0A && vk <= 0x0B) || vk == 0xFF)
+      continue;
+    if (GetAsyncKeyState(vk) & 0x8000) return true;
+  }
+  return false;
+}
+#else
 // A key (not a modifier, function key or Print Screen) or a mouse button, in the game's window.
 bool KeyboardActive() {
   if (!SDL_GetKeyboardFocus()) return false;
@@ -157,6 +226,7 @@ bool KeyboardActive() {
   }
   return SDL_GetMouseFocus() && SDL_GetMouseState(nullptr, nullptr) != 0;
 }
+#endif
 
 void Poll(SDL_JoystickID& current, std::vector<SDL_JoystickID>& known) {
   const int64_t now = NowMs();
@@ -176,6 +246,9 @@ void Poll(SDL_JoystickID& current, std::vector<SDL_JoystickID>& known) {
   }
   bool pad_used = false;
   int count = 0;
+#ifdef _WIN32
+  UpdateOwnSdl();
+#endif
   SDL_LockJoysticks();
   SDL_JoystickID* ids = SDL_GetGamepads(&count);
   std::vector<SDL_JoystickID> now_known(ids, ids + (ids ? count : 0));
@@ -451,6 +524,9 @@ void Start() {
   g_thread = std::thread([] {
     SDL_JoystickID current = 0;
     std::vector<SDL_JoystickID> known;
+#ifdef _WIN32
+    if (g_test.empty()) StartOwnSdl();  // (this thread alone uses outrun.exe's copy of SDL)
+#endif
     std::unique_lock lock(g_lock);
     while (!g_stop) {
       lock.unlock();
@@ -458,6 +534,10 @@ void Start() {
       lock.lock();
       g_wake.wait_for(lock, std::chrono::milliseconds(33), [] { return g_stop; });
     }
+#ifdef _WIN32
+    lock.unlock();
+    StopOwnSdl();
+#endif
   });
 }
 

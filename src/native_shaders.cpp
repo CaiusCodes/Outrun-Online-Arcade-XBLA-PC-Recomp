@@ -63,7 +63,8 @@ namespace {
 // 5: the CUBE instruction's source swizzle (environment-map directions).
 // 6: constants as one register file (no per-name members).
 // 7: 2D fetches with unnormalized coordinates (tx_coord_denorm) take texels.
-constexpr int kTranslationVersion = 11;
+// 12: pixel shaders' 2D fetches go through tfetch2DShadow (Car Shadows, car_shadow_filter).
+constexpr int kTranslationVersion = 12;
 
 // The cache folder's translations, read into memory at start by a background thread (and each new
 // translation added as it is written), so the game thread never opens shader files: a race's first
@@ -175,6 +176,35 @@ std::string smooth_foliage(std::string text) {
   return text;
 }
 
+// Car Shadows (docs/CAR-SHADOWS.md): a pixel shader's 2D fetches go through tfetch2DShadow, which is the
+// game's own fetch unless this draw's shared constants name the race's shadow map (c19.x, its descriptor
+// index) and a High / Ultra filter (c19.y): then four taps around the point, half a texel apart or half the
+// pixel's footprint in the map if that is wider, averaged with the linear sampler the renderer gives the
+// map at those levels (a tent over the map's texels, wider where the map is minified, so far shadows do
+// not shimmer). Original (0): the same Sample call as before.
+std::string car_shadow_filter(std::string text) {
+  if (text.find("SV_Target0") == std::string::npos) return text;  // (pixel shaders only: Sample needs derivatives)
+  static const std::regex call(R"(\btfetch2D\((\w+_Texture2DDescriptorIndex), (\w+_SamplerDescriptorIndex), )");
+  if (!std::regex_search(text, call)) return text;
+  text = std::regex_replace(text, call, "tfetch2DShadow(g_NativeShadowIndex, g_NativeShadowMode, $1, $2, ");
+  const std::string anchor = "// A fetch with unnormalized coordinates";
+  const size_t at = text.find(anchor);
+  if (at == std::string::npos) return text;  // (not reached: then the shader fails to compile and is reported)
+  text.insert(at,
+              "float4 tfetch2DShadow(uint shadowIndex, uint shadowMode, uint resourceDescriptorIndex, uint samplerDescriptorIndex, "
+              "float2 texCoord, float2 offset)\n{\n"
+              "    [branch] if (shadowMode != 0u && resourceDescriptorIndex == shadowIndex)\n    {\n"
+              "        Texture2D<float4> texture = g_Texture2DDescriptorHeap[resourceDescriptorIndex];\n"
+              "        SamplerState samplerState = g_SamplerDescriptorHeap[samplerDescriptorIndex];\n"
+              "        const float2 texel = 1.0 / float2(getTexture2DDimensions(texture));\n"
+              "        const float2 c = texCoord + offset * texel;\n"
+              "        const float2 d = max(0.5 * texel, 0.5 * max(abs(ddx(c)), abs(ddy(c))));\n"
+              "        return 0.25 * (XR_SAMPLE(texture, samplerState, c + float2(-d.x, -d.y)) + XR_SAMPLE(texture, samplerState, c + float2(d.x, -d.y)) +\n"
+              "                       XR_SAMPLE(texture, samplerState, c + float2(-d.x, d.y)) + XR_SAMPLE(texture, samplerState, c + d));\n"
+              "    }\n    return tfetch2D(resourceDescriptorIndex, samplerDescriptorIndex, texCoord, offset);\n}\n\n");
+  return text;
+}
+
 // The HLSL the renderer needs, as GoldenEye's native/translate_shaders.ps1 makes it: the
 // spec constants and position scale/offset come from the shared constants
 // (c17.y, c18), alpha test is always compiled in (threshold 0 = off).
@@ -191,16 +221,19 @@ std::string patch_hlsl(std::string text, bool spirv) {
     replace_once(text, "oPos.xy += g_HalfPixelOffset * oPos.w;",
                  "oPos.xy = oPos.xy * g_NativePosScale + g_NativePosOffset * oPos.w;");
     text = "#define g_NativeA2CThreshold vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 280)\n"
-           "#define g_NativeA2CSamples vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 284)\n" + text;
-    return smooth_foliage(text);
+           "#define g_NativeA2CSamples vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 284)\n"
+           "#define g_NativeShadowIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 304)\n"
+           "#define g_NativeShadowMode vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 308)\n" + text;
+    return car_shadow_filter(smooth_foliage(text));
   }
   replace_once(text, "float g_AlphaThreshold : packoffset(c17.x);",
                "float g_AlphaThreshold : packoffset(c17.x); \\\n    uint g_NativeSpecConstants : packoffset(c17.y); \\\n"
                "    float g_NativeA2CThreshold : packoffset(c17.z); \\\n    uint g_NativeA2CSamples : packoffset(c17.w); \\\n"
-               "    float2 g_NativePosScale : packoffset(c18.x); \\\n    float2 g_NativePosOffset : packoffset(c18.z);");
+               "    float2 g_NativePosScale : packoffset(c18.x); \\\n    float2 g_NativePosOffset : packoffset(c18.z); \\\n"
+               "    uint g_NativeShadowIndex : packoffset(c19.x); \\\n    uint g_NativeShadowMode : packoffset(c19.y);");
   replace_once(text, "oPos.xy += g_HalfPixelOffset * oPos.w;",
                "oPos.xy = oPos.xy * g_NativePosScale + g_NativePosOffset * oPos.w;");
-  return smooth_foliage(text) + "\nuint g_SpecConstants() { return g_NativeSpecConstants; }\n";
+  return car_shadow_filter(smooth_foliage(text)) + "\nuint g_SpecConstants() { return g_NativeSpecConstants; }\n";
 }
 
 // Bytes of its constant buffer a shader reads: the highest register its

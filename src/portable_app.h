@@ -24,6 +24,8 @@
 #include "recomp_achievements.h"
 #include "audio_start_latency.h"
 #include "gpu_hang_watch.h"
+#include "config_recovery.h"
+#include "log_privacy.h"
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -53,6 +55,15 @@ class OutrunPortableApp : public rex::ReXApp {
   void OnConfigureFonts(ImFontAtlas* atlas) override {
     outrun::ui_font::Load(atlas);
     outrun::pad_icons::LoadFonts(atlas);  // the prompts' Kenney icons (prompt_bar.h)
+  }
+  // Before the SDK logs the game, user data and cache folders: the log file without the user folder.
+  void OnPostInitLogging() override {
+    outrun::log_privacy::Install();
+    outrun::config_recovery::Check(config_path());  // (an outrun.toml the SDK refused as a whole)
+    if (!userdataUnusable_.empty())
+      REXLOG_WARN("Save & user data: the folder chosen in Setup ({}) could not be used (not found or not made: a "
+                  "drive not plugged in?); the saves are in the default folder this time",
+                  reinterpret_cast<const char*>(userdataUnusable_.u8string().c_str()));
   }
   void OnPreLaunchModule() override {
     // The runtime creates an SDL window; explicitly apply our embedded icon
@@ -206,14 +217,63 @@ class OutrunPortableApp : public rex::ReXApp {
     wchar_t executable[32768] = {};
     GetModuleFileNameW(nullptr, executable, 32768);
     const auto root = std::filesystem::path(executable).parent_path();
+    // A folder the game can't write to (Program Files, a read-only drive or share): it keeps saves, settings,
+    // logs and caches there, and the SDK's log file then ended the process at once with no window or message
+    // (found 27 Dec 2026: 0xC0000409 two seconds in). Say so and stop instead.
+#if defined(_WIN32)
+    {
+      const auto probe = root / (L".write-test-" + std::to_wstring(GetCurrentProcessId()));
+      const HANDLE file = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                      FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+      if (file == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_ACCESS_DENIED || error == ERROR_WRITE_PROTECT || error == ERROR_DISK_FULL) {
+          const std::wstring text = L"OutRun Online Arcade can't write to its folder:\n\n" + root.wstring() +
+                                    L"\n\nIts saves, settings, logs and caches are kept there. Move the OutRun Online "
+                                    L"Arcade folder somewhere you can write to (such as Desktop or Documents) and "
+                                    L"start it again.";
+          MessageBoxW(nullptr, text.c_str(), L"OutRun Online Arcade", MB_OK | MB_ICONERROR);
+          ExitProcess(1);
+        }
+      } else {
+        CloseHandle(file);
+      }
+    }
+#endif
     paths.game_data_root = root / "assets";
-    paths.user_data_root = outrun::userdata_location::Resolve(root);
+    const auto userdata = outrun::userdata_location::Choose(root);
+    paths.user_data_root = userdata.path;
+    userdataUnusable_ = userdata.unusable;
+#if defined(_WIN32)
+    // A save folder chosen in Setup that can't be written (read-only share, changed permissions): the game read
+    // the save, failed to write it and called it damaged, offering to delete it (found 28 Dec 2026). Say so.
+    if (userdata.path != root / "userdata") {
+      const auto probe = userdata.path / (L".write-test-" + std::to_wstring(GetCurrentProcessId()));
+      const HANDLE file = CreateFileW(probe.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                                      FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+      if (file == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        if (error == ERROR_ACCESS_DENIED || error == ERROR_WRITE_PROTECT || error == ERROR_DISK_FULL) {
+          const std::wstring text = L"OutRun Online Arcade can't write to its save folder:\n\n" +
+                                    userdata.path.wstring() +
+                                    L"\n\nThis folder was chosen in Setup (Save & user data). Choose a folder you can "
+                                    L"write to there, or make this one writable, and start the game again.";
+          MessageBoxW(nullptr, text.c_str(), L"OutRun Online Arcade", MB_OK | MB_ICONERROR);
+          ExitProcess(1);
+        }
+      } else {
+        CloseHandle(file);
+      }
+    }
+#endif
     paths.cache_root = root / "cache";
     paths.update_data_root = root / "updates";
     paths.config_path = root / "outrun.toml";
-    std::filesystem::create_directories(paths.user_data_root);
-    std::filesystem::create_directories(paths.cache_root);
+    std::error_code ignored;  // (a folder that can't be made shows up where it is used, not as an exception here)
+    std::filesystem::create_directories(paths.user_data_root, ignored);
+    std::filesystem::create_directories(paths.cache_root, ignored);
   }
  private:
   bool runtimeShortcutsEnabled_=false;
+  std::filesystem::path userdataUnusable_;  // the Setup save folder when it could not be used (logged later)
 };

@@ -14,6 +14,7 @@
 #include "ultrawide.h"
 #include "pad_icons.h"
 #include "texture_packs.h"
+#include "test_script.h"
 #include <rex/cvar.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -119,6 +120,11 @@ constexpr Text kLanTexts[] = {
 };
 std::array<uint32_t, std::size(kLanTexts)> lanTextAddresses{};
 bool installed = false;
+// The Classic renderer (gpu_native = false at launch) draws at 1x-3x only: Render Scale 25/50/75 % (outrun_render_percent)
+// is the native renderer's. Its three positions then read "1x" and act as 1x; a saved below-1x value is kept for
+// when the native renderer comes back, unless the player picks 2x or 3x.
+bool classicRenderer = false;
+bool BelowOneX(uint32_t value) { return value >= 3 && value < kRenderScaleValues; }
 using ApplyFilter = bool(*)(void*);
 ApplyFilter applyFilter = nullptr;
 void ResizeWindow(rex::ui::Window* target, unsigned sizeIndex) {
@@ -157,7 +163,13 @@ void Preview(size_t index, uint32_t value) {
   } else if (index == kDumpFormatRow) {
     rex::cvar::SetFlagByName("outrun_texture_dump_format", value ? "1" : "0");
     return;
-  } else if (index >= 21 && index < kAiTexturesRow) {
+  } else if (index == 21) {  // Bloom: read by the renderer at each draw (native_gpu.cpp bloom_skip)
+    rex::cvar::SetFlagByName("outrun_bloom", value ? "true" : "false");
+    return;
+  } else if (index == 22) {  // Car Shadows: read at each draw and shadow map (vehicle_detail.cpp, native_gpu.cpp)
+    rex::cvar::SetFlagByName("outrun_car_shadows", std::to_string(std::min(value, 2u)));
+    return;
+  } else if (index >= 23 && index < kAiTexturesRow) {
     return;  // (rows not used here)
   }
   if (index == 8) {
@@ -250,6 +262,28 @@ std::array<unsigned, 30> CurrentSettings() {
   return v;
 }
 bool PrototypeActive() { return runtime != nullptr; }
+bool SavePromptSettings(unsigned prompts, unsigned icons, std::string& error) {
+  std::lock_guard lock(mutex);
+  if (!installed || settingsPath.empty()) {
+    error = "the PC settings are off";
+    return false;
+  }
+  const PromptValues values{(std::min)(prompts, 2u), (std::min)(icons, 5u)};
+  SettingsValues current{};
+  for (size_t i = 0; i < current.size(); ++i) current[i] = session.Read(i);
+  const PromptValues before = promptsCommitted;
+  SetPromptValues(values);
+  try {
+    SaveSettings(settingsPath, current, session.ApiChosen());
+  } catch (const std::exception& e) {
+    SetPromptValues(before);
+    error = e.what();
+    return false;
+  }
+  promptsCommitted = promptsCandidate = values;
+  REXLOG_INFO("PC settings: Button Prompts {}, Controller Icons {} (Button Mapping)", values.prompts, values.icons);
+  return true;
+}
 void LoadPrototypeSettings(const std::filesystem::path& configPath) {
   frontendUserData=outrun::userdata_location::Resolve(configPath.parent_path());
   if (!REXCVAR_GET(pc_settings_prototype)) return;
@@ -270,8 +304,24 @@ void LoadPrototypeSettings(const std::filesystem::path& configPath) {
   }
   try {
     const std::string configuredApi = rex::cvar::GetFlagByName("gpu");  // outrun.toml
-    if (const auto saved = LoadSettings(settingsPath)) {
-      rex::cvar::LoadConfig(settingsPath);
+    LoadReport report;
+    if (const auto saved = LoadSettings(settingsPath, report)) {
+      if (report.warnings.empty()) {
+        rex::cvar::LoadConfig(settingsPath);
+      } else {
+        // One bad line no longer costs every setting: the lines taken set their cvars here (the SDK's TOML reader
+        // refuses the whole file for one bad line); the rest keep their defaults.
+        for (const auto& warning : report.warnings) REXLOG_WARN("PC settings: {}", warning);
+        unsigned set = 0;
+        for (const auto& [key, value] : report.taken) {
+          // (TOML strings, as the load checked them: plain characters between two quotes)
+          const bool quoted = value.size() >= 2 && value.front() == '"' && value.back() == '"';
+          if (rex::cvar::SetFlagByName(key, quoted ? value.substr(1, value.size()-2) : value)) ++set;
+        }
+        REXLOG_WARN("PC settings: {} lines of {} loaded ({} settings set), {} left out (the next Accept rewrites "
+                    "them; lines with keys this version doesn't know are kept)", report.taken.size(),
+                    settingsPath.filename().string(), set, report.warnings.size());
+      }
       // 0.9.0 and older wrote gpu on every Accept, so a "d3d12" there is
       // usually the old default rather than a pick: keep outrun.toml's value
       // (normally "auto": Vulkan under Wine/Proton, graphics_api.h). "vulkan"
@@ -368,6 +418,7 @@ void InitializePrototype(rex::Runtime* value, rex::ui::Window* target) {
   applyFilter = reinterpret_cast<ApplyFilter>(GetProcAddress(GetModuleHandleW(L"rexruntime.dll"), "outrun_apply_present_filter"));
   if (!applyFilter) { REXLOG_ERROR("Image filters require the matching spatial renderer; retaining original Settings"); return; }
   runtime = value; window = target;
+  classicRenderer = rex::cvar::GetFlagByName("gpu_native") == "false";
   SettingsValues initial{};
   initial[0] = rex::cvar::GetFlagByName("fullscreen") == "true";
   const auto scale = rex::cvar::GetFlagByName("resolution_scale");
@@ -400,6 +451,8 @@ void InitializePrototype(rex::Runtime* value, rex::ui::Window* target) {
   initial[18] = rex::cvar::GetFlagByName("gpu_native_smooth_foliage") == "true";
   initial[19] = unsigned(std::clamp(std::atoi(rex::cvar::GetFlagByName("gpu_native_post_aa").c_str()), 0, 2));
   initial[20] = unsigned(std::clamp(std::atoi(rex::cvar::GetFlagByName("outrun_vehicle_detail").c_str()), 0, 2));
+  initial[21] = rex::cvar::GetFlagByName("outrun_bloom") != "false";
+  initial[22] = unsigned(std::clamp(std::atoi(rex::cvar::GetFlagByName("outrun_car_shadows").c_str()), 0, 2));
   {  // Textures card (the cvars as pc-settings.toml or outrun.toml set them)
     const int ai = std::atoi(rex::cvar::GetFlagByName("outrun_ai_textures").c_str());
     initial[kAiTexturesRow] = ai >= 4 ? 2 : ai >= 2 ? 1 : 0;
@@ -418,9 +471,21 @@ void InitializePrototype(rex::Runtime* value, rex::ui::Window* target) {
   rex::cvar::SetFlagByName("outrun_live_resolution", "true");
   Preview(3, initial[3]);
   Preview(4, initial[4]);
+  // Test scripts: "menu=<row>=<value>" previews a row as the cards do (test_script.h).
+  outrun::test_script::menuHandler = [](size_t row, uint32_t value) {
+    std::lock_guard lock(mutex);
+    REXLOG_INFO("Test script: menu row {} = {}", row, value);
+    Preview(row, value);
+  };
   auto* base = runtime->memory()->virtual_membase();
   for (size_t i = 0; i < std::size(kTexts); ++i) {
     std::string text(kTexts[i].value);
+    // (Classic: the 25/50/75 % positions of Render Scale act as 1x, and say so.)
+    if (classicRenderer && (kTexts[i].id == 0xFE504360 || kTexts[i].id == 0xFE504361 || kTexts[i].id == 0xFE504362))
+      text = "1x";
+    // (Classic draws 16:9 or 4:3 only: the wider Aspect Ratio choices say what it draws.)
+    if (classicRenderer && (kTexts[i].id == kAspect1610 || kTexts[i].id == kAspect219 || kTexts[i].id == kAspect329))
+      text = "16:9";
     if (kTexts[i].id == kUpdateDescription) text += "\nThis copy: version " OUTRUN_VERSION_TEXT;
     // Window Resolution rows: the window has the game frame's aspect (ultrawide.cpp).
     if (kTexts[i].id >= kWindowSizeTexts && kTexts[i].id < kWindowSizeTexts + 4 && outrun::ultrawide::FrameWidth()) {
@@ -617,14 +682,16 @@ REX_HOOK_RAW(sub_82192DA0) {
     const auto call = ctx.r4.u32;
     if (installed && REX_LOAD_U32(call+16) == 1) {
       const auto id = REX_LOAD_U32(REX_LOAD_U32(call+12));
-      if (id == kButtonPromptsSetting || id == kControllerIconsSetting) {  // Settings rows (pad_icons.h)
+      if (id == kButtonPromptsSetting || id == kControllerIconsSetting) {  // (no popup has these rows now: Button Mapping)
         REX_STORE_U32(call+20, id == kButtonPromptsSetting ? promptsCommitted.prompts : promptsCommitted.icons);
         REX_STORE_U32(call+24, 2); // VM integer type.
         return;
       }
       if (id >= kFirstSetting && id < kFirstSetting+SettingsValues{}.size()) {
         const auto index = id-kFirstSetting;
-        const auto value = index == 1 ? RenderScaleChoice(session.Read(index)) : session.Read(index);
+        auto stored = session.Read(index);
+        if (index == 1 && classicRenderer && BelowOneX(stored)) stored = 0;  // (Classic: shown as 1x)
+        const auto value = index == 1 ? RenderScaleChoice(stored) : stored;
         if (IsOpenRow(index)) lastOpen[index == kOpenDumpsRow] = value;
         REX_STORE_U32(call+20, value);
         REX_STORE_U32(call+24, 2); // VM integer type.
@@ -668,14 +735,24 @@ REX_HOOK_RAW(sub_82193418) {
       }
       if (id >= kFirstSetting && id < kFirstSetting+SettingsValues{}.size()) {
         const auto index = id-kFirstSetting;
-        // (18-20: Smooth Foliage, Smooth Picture, Vehicle Detail; 21-23: kept free, 0; 24-29: the Textures card)
+        // (18-21: Smooth Foliage, Smooth Picture, Vehicle Detail, Bloom; 22: Car Shadows; 23: kept free, 0; 24-29: the Textures card)
         const uint32_t limits[] = {1, kRenderScaleValues-1, 1, 3, 2, 5, 1, 1, 4, 3, 2, 2, 2, 3, kFrameRateRows-1, 1, 2, 1,
-                                   1, 2, 2, 0, 0, 0,
+                                   1, 2, 2, 1, 2, 0,
                                    2, uint32_t(1+TexturePacks().size()), 1, 1, 1, 1};
         static_assert(std::size(limits) == std::tuple_size_v<SettingsValues>, "each row needs its highest value here");
         auto value = std::min(REX_LOAD_U32(args+4), limits[index]);
         if (index == 1) value = RenderScaleChoice(value);
         const auto commit = REX_LOAD_U32(args+8) != 0;
+        if (index == 1 && classicRenderer && (value == 0 || BelowOneX(value))) {
+          // Classic: any 1x position. A saved 1x or below-1x value stays as it is (both draw 1x here).
+          const auto saved = session.Read(index);
+          if (saved == 0 || BelowOneX(saved)) {
+            if (commit) session.Stage(index, saved);
+            REXLOG_DEBUG("PC menu: {} {} = 1x (Classic renderer; saved value {} kept)", commit ? "stage" : "preview", id, saved);
+            return;
+          }
+          value = 0;
+        }
         const bool open = IsOpenRow(index);  // Open rows: open their folder on a change, never saved
         if (!(open && commit)) Preview(index, value);
         if (commit && !open) session.Stage(index, value);

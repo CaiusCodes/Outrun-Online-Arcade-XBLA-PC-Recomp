@@ -96,6 +96,13 @@ inline void (*openHandler)(const std::string& name) = nullptr;
 // "name=<text>" types <text> into the open Multiplayer Options name box and
 // presses Accept (the pad cannot type): set by multiplayer_options.cpp.
 inline void (*nameHandler)(const std::string& text) = nullptr;
+// "menu=<row>=<value>": a Graphics/Display/Textures card row changed as the
+// menu previews it (live settings, window size, image filter): set by pc_menu.cpp.
+inline void (*menuHandler)(size_t row, uint32_t value) = nullptr;
+// "vpad=<n>": n SDL virtual gamepads plugged in (0 pulls them all; plug/pull tests): set by player_log.cpp.
+inline void (*vpadHandler)(int count) = nullptr;
+// "config=<A-H>": the game's Controls > Configuration set (issue #19 tests): set by input_bindings.cpp.
+inline void (*configHandler)(int config) = nullptr;
 
 // outrun_test_input_file: new lines appended to the file become steps timed
 // from when they are read (checked every 100 ms), for scripts driven live
@@ -171,6 +178,27 @@ inline bool Read(rex::input::X_INPUT_STATE* state) {
     }
     if (s.button.rfind("name=", 0) == 0) {
       if (!moved[i] && now >= s.at) { moved[i] = true; if (nameHandler) nameHandler(s.button.substr(5)); }
+      continue;
+    }
+    if (s.button.rfind("menu=", 0) == 0) {  // menu=row=value, mid-run
+      if (!moved[i] && now >= s.at) {
+        moved[i] = true;
+        const size_t eq = s.button.find('=', 5);
+        if (eq != std::string::npos && menuHandler)
+          menuHandler(size_t(std::atoi(s.button.c_str() + 5)), uint32_t(std::atoi(s.button.c_str() + eq + 1)));
+      }
+      continue;
+    }
+    if (s.button.rfind("vpad=", 0) == 0) {  // vpad=n, mid-run
+      if (!moved[i] && now >= s.at) { moved[i] = true; if (vpadHandler) vpadHandler(std::atoi(s.button.c_str() + 5)); }
+      continue;
+    }
+    if (s.button.rfind("config=", 0) == 0) {  // config=F, mid-run
+      if (!moved[i] && now >= s.at) {
+        moved[i] = true;
+        const int c = s.button.size() > 7 ? (s.button[7] | 0x20) - 'a' : -1;
+        if (c >= 0 && c < 8 && configHandler) configHandler(c);
+      }
       continue;
     }
     if (s.button.rfind("cvar=", 0) == 0) {  // cvar=name=value, mid-run

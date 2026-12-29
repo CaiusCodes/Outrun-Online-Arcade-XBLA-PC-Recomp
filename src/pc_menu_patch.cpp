@@ -352,19 +352,16 @@ OptionsScript BuildOptionsScript(std::span<const uint8_t> original, unsigned pac
   // Vehicle Detail: Original, High, Ultra (live; vehicle_detail.cpp, docs/VEHICLE-DETAIL.md). Graphics is
   // full, so it is here and in the main menu's Settings.
   Spinner(pauseRows, 1044, kVehicleDetail, {0xFE50433E, 0xFE504337, kReflUltra});
-  // Button Prompts (Automatic, Keyboard and Mouse, Controller) and Controller Icons (Automatic, Xbox 360, Xbox,
-  // PlayStation, Nintendo, Steam Deck), live (pad_icons.h), after those. (Not in Controls: the game draws its
-  // controller picture under that pane's three rows. The main menu's Settings has them too, after
-  // the game's five rows.) Nine rows: the most the popup draws.
-  Spinner(pauseRows, kButtonPromptsSetting, kButtonPromptsText, {kPromptsAutomatic, kPromptsKeyboard, kPromptsController});
-  Spinner(pauseRows, kControllerIconsSetting, kControllerIconsText,
-          {kPromptsAutomatic, kIconsXbox360, kIconsXbox, kIconsPlayStation, kIconsNintendo, kIconsSteamDeck});
-  // Vehicle Detail and the same two rows after the main menu's Settings (the game's five rows: global 6).
+  // Car Shadows: Original, High, Ultra (live; vehicle_detail.h, docs/CAR-SHADOWS.md), after Vehicle Detail.
+  Spinner(pauseRows, kCarShadowsSetting, kCarShadows, {0xFE50433E, 0xFE504337, kReflUltra});
+  // Eight rows; the popup draws up to nine. (Button Prompts and Controller Icons, setters 1111/1112, moved to
+  // the Button Mapping box, bindings_prompt.cpp, 29 December 2026, to free rows here and in Settings.)
+  // Vehicle Detail and Bloom (Off, On: the glow the race adds to its picture, live; native_gpu.cpp) after the
+  // main menu's Settings (the game's five rows: global 6), then Car Shadows. Eight rows of nine.
   std::vector<uint8_t> settingsRows;
   Spinner(settingsRows, 1044, kVehicleDetail, {0xFE50433E, 0xFE504337, kReflUltra});
-  Spinner(settingsRows, kButtonPromptsSetting, kButtonPromptsText, {kPromptsAutomatic, kPromptsKeyboard, kPromptsController});
-  Spinner(settingsRows, kControllerIconsSetting, kControllerIconsText,
-          {kPromptsAutomatic, kIconsXbox360, kIconsXbox, kIconsPlayStation, kIconsNintendo, kIconsSteamDeck});
+  Spinner(settingsRows, 1045, kBloom, {0xFE504308, 0xFE504309});
+  Spinner(settingsRows, kCarShadowsSetting, kCarShadows, {0xFE50433E, 0xFE504337, kReflUltra});
   // On A with Check for Updates chosen: native 64 (the setter, as the row
   // editor calls it: id, value, commit) with the port's own id, which
   // pc_menu.cpp answers by opening the update box (update_prompt.cpp); then on
@@ -420,12 +417,12 @@ OptionsScript BuildOptionsScript(std::span<const uint8_t> original, unsigned pac
   {
     const auto at = relocation.Map(kSettingsRows);
     if (b[at] != 0x22 || Read(b, at+3) != 5) throw std::logic_error("Settings rows moved");
-    Write(b, at+3, 8);
+    Write(b, at+3, 8);  // the game's five, Vehicle Detail, Bloom, Car Shadows
   }
   {
     const auto at = relocation.Map(kPauseSettingsRows);
     if (b[at] != 0x22 || Read(b, at+3) != 3) throw std::logic_error("In-race Settings rows moved");
-    Write(b, at+3, 9);
+    Write(b, at+3, 8);  // the game's three, HUD, HUD Position, Reflections, Vehicle Detail, Car Shadows
   }
   // The panes' calls into the shared row editor, and their ways out.
   const auto blockAt = relocation.Map(kCardDispatch, true);

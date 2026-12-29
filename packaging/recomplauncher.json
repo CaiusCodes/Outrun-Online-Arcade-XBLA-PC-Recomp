@@ -45,6 +45,8 @@
         "outrun_hud_position": "0",
         "outrun_reflections": "0",
         "outrun_vehicle_detail": "0",
+        "outrun_bloom": "true",
+        "outrun_car_shadows": "0",
         "gpu_native": "true",
         "gpu": "\"auto\""
       }
@@ -104,7 +106,7 @@
     },
     {
       "id": "render_scale", "label": "Render scale",
-      "help": "1x draws at the Xbox 360's own 1280 x 720 (1024 x 768 at 4:3). 2x and 3x are sharper and need a faster graphics card. 25%, 50% and 75% draw the 3D picture smaller, for graphics too slow for 1x.",
+      "help": "1x draws at the Xbox 360's own 1280 x 720 (1024 x 768 at 4:3). 2x and 3x are sharper and need a faster graphics card. 25%, 50% and 75% draw the 3D picture smaller, for graphics too slow for 1x (Native renderer only: Classic draws them at 1x).",
       "choices": [
         { "label": "25%", "set": { "resolution_scale": "1", "outrun_render_percent": "25" } },
         { "label": "50%", "set": { "resolution_scale": "1", "outrun_render_percent": "50" } },
@@ -219,6 +221,25 @@
         { "label": "Ultra", "set": { "outrun_vehicle_detail": "2" } }
       ],
       "defaults": { "outrun_vehicle_detail": "0" }
+    },
+    {
+      "id": "bloom", "label": "Bloom",
+      "help": "The soft glow around bright parts of the picture, as on the Xbox 360. Off leaves it out; the sun's glare stays.",
+      "choices": [
+        { "label": "On", "set": { "outrun_bloom": "true" } },
+        { "label": "Off", "set": { "outrun_bloom": "false" } }
+      ],
+      "defaults": { "outrun_bloom": "true" }
+    },
+    {
+      "id": "car_shadows", "label": "Car shadows",
+      "help": "The shadows cars cast on the road. Original is the Xbox 360's; High and Ultra draw them in more detail with smooth edges (more work for the graphics card).",
+      "choices": [
+        { "label": "Original", "set": { "outrun_car_shadows": "0" } },
+        { "label": "High", "set": { "outrun_car_shadows": "1" } },
+        { "label": "Ultra", "set": { "outrun_car_shadows": "2" } }
+      ],
+      "defaults": { "outrun_car_shadows": "0" }
     },
     {
       "id": "frame_rate", "label": "Frame rate",

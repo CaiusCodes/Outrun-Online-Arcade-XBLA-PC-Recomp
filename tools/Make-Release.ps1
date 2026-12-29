@@ -48,7 +48,15 @@ Copy-Item (Join-Path $root 'packaging\licenses') $stage -Recurse
 # RecompLauncher setup and settings (docs/RECOMPLAUNCHER.md), next to the launcher.
 Copy-Item (Join-Path $root 'packaging\recomplauncher.json') $stage
 
-# Launcher (importer, setup and updater).
+# Launcher (importer, setup and updater). Its version (setup/AssemblyInfo.cs) follows VERSION: 0.9.4 -> 0.9.4.0,
+# a letter as the fourth part (0.9.3c -> 0.9.3.3); the updater reads outrun.exe's version, not this one.
+if ($version -notmatch '^(\d+)\.(\d+)\.(\d+)([a-z]?)$') { throw "VERSION $version is not like 0.9.4 or 0.9.3c" }
+$assemblyVersion = '{0}.{1}.{2}.{3}' -f $Matches[1], $Matches[2], $Matches[3], $(if ($Matches[4]) { [int][char]$Matches[4] - 96 } else { 0 })
+$assemblyInfo = Get-Content -Raw (Join-Path $root 'setup\AssemblyInfo.cs')
+if ($assemblyInfo -notmatch "AssemblyVersion\(""$([regex]::Escape($assemblyVersion))""\)" -or
+    $assemblyInfo -notmatch "AssemblyFileVersion\(""$([regex]::Escape($assemblyVersion))""\)") {
+  throw "setup\AssemblyInfo.cs must say $assemblyVersion for VERSION $version"
+}
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $sources = @('StfsPackage.cs', 'GameValidation.cs', 'InstallEngine.cs', 'SetupForm.cs', 'SetupPreview.cs', 'AssemblyInfo.cs',
   'portable/PortableGame.cs', 'portable/ImportForm.cs', 'portable/LauncherArt.cs', 'portable/Updater.cs', 'portable/Program.cs') |

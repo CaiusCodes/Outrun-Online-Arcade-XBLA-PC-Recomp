@@ -172,6 +172,43 @@ int main() {
       }
     }
     {
+      // Bloom (Settings): On (the default, absent from older files) or Off, saved as the cvar's true / false.
+      Check(DefaultSettings()[21]==1,"Bloom is not on by default");
+      SettingsValues v=DefaultSettings();v[21]=0;SaveSettings(path,v);
+      { std::ifstream in(path); std::string saved((std::istreambuf_iterator<char>(in)), {});
+        Check(saved.find("outrun_bloom = false")!=std::string::npos,"Bloom not saved as its cvar"); }
+      Check(*LoadSettings(path)==v,"Bloom reload");
+      v[21]=1;SaveSettings(path,v);
+      Check((*LoadSettings(path))[21]==1,"Bloom On reload");
+      const char* head="fullscreen = false\nresolution_scale = 1\nshow_fps = false\n";
+      { std::ofstream out(path); out << head; }
+      Check((*LoadSettings(path))[21]==1,"Older file without bloom is not On");
+      for (const char* bad : {"outrun_bloom = 1", "outrun_bloom = off", "outrun_bloom = "}) {
+        { std::ofstream out(path); out << head << bad << "\n"; }
+        bool rejected=false;try{LoadSettings(path);}catch(...){rejected=true;}
+        Check(rejected,"Invalid bloom accepted");
+        }
+      }
+    {
+      // Car Shadows (row 22): 0 Original (the default, absent from older files), 1 High, 2 Ultra; a bad value is
+      // refused (strict) or left out, which means Original (the forgiving load the game uses).
+      SettingsValues v=DefaultSettings();v[22]=1;SaveSettings(path,v);
+      { std::ifstream in(path); std::string saved((std::istreambuf_iterator<char>(in)), {});
+        Check(saved.find("outrun_car_shadows = 1")!=std::string::npos,"Car shadows not saved as its cvar"); }
+      Check(*LoadSettings(path)==v,"Car shadows reload");
+      const char* head="fullscreen = false\nresolution_scale = 1\nshow_fps = false\n";
+      { std::ofstream out(path); out << head; }
+      Check((*LoadSettings(path))[22]==0,"Older file without car shadows is not Original");
+      for (const char* bad : {"outrun_car_shadows = 3", "outrun_car_shadows = ultra", "outrun_car_shadows = "}) {
+        { std::ofstream out(path); out << head << bad << "\n"; }
+        bool rejected=false;try{LoadSettings(path);}catch(...){rejected=true;}
+        Check(rejected,"Invalid car shadows accepted");
+        LoadReport report;
+        const auto loaded = LoadSettings(path, report);
+        Check(loaded && (*loaded)[22]==0 && !report.warnings.empty(),"Invalid car shadows not left out as Original");
+      }
+    }
+    {
       // V-Sync (Graphics): the SDK's vsync cvar; on when absent (older files: outrun.toml's vsync = true).
       SettingsValues v=DefaultSettings();v[17]=0;SaveSettings(path,v);
       { std::ifstream in(path); std::string saved((std::istreambuf_iterator<char>(in)), {});
@@ -271,7 +308,7 @@ int main() {
       const auto old093b = *LoadSettings(path);
       Check(old093b[kAiTexturesRow]==0 && old093b[kTexturePackRow]==0 && old093b[kDumpRow]==0 && old093b[kDumpFormatRow]==0 &&
             old093b[1]==1 && old093b[2]==1 && old093b[13]==2 && old093b[16]==1 && old093b[17]==1, "0.9.3b file with Textures rows");
-      for (size_t i = 18; i < kAiTexturesRow; ++i) Check(old093b[i]==0, "Unused rows not 0");
+      for (size_t i = 18; i < kAiTexturesRow; ++i) Check(old093b[i]==(i==21 ? 1u : 0u), "Unused rows not 0 (Bloom: On)");
     }
     SaveSettings(path, {0,0,0,3});
     Check(*LoadSettings(path)==SettingsValues{0,0,0,3}, "Output size changed render scale");
@@ -348,9 +385,43 @@ int main() {
       std::ifstream in(path); std::string saved((std::istreambuf_iterator<char>(in)), {});
       Check(saved.find("outrun_wheel")==std::string::npos, "Wheel written when never turned on");
     }
+    {
+      // Forgiving load (pc_menu.cpp): one bad line, an unknown key, a repeated key and a line without '=' are each
+      // left out with a warning naming the line; the rest load, and the next Accept keeps the unknown key's line.
+      { std::ofstream out(path); out << "fullscreen = true\nresolution_scale = 7\nshow_fps = true\n"
+                                     << "outrun_future_option = 3   # a newer version's\noutrun_hud = 2\n"
+                                     << "outrun_hud = 1\nnot a setting\ngpu_native_msaa = 8\n"; }
+      bool strict=false;try{LoadSettings(path);}catch(...){strict=true;}
+      Check(strict, "Strict load accepted a bad line");
+      LoadReport report;
+      const auto loaded = LoadSettings(path, report);
+      Check(loaded.has_value(), "Forgiving load refused the file");
+      SettingsValues expected = DefaultSettings();
+      expected[0]=1; expected[2]=1; expected[3]=0; expected[13]=2; expected[9]=3;
+      Check(*loaded==expected, "Forgiving load lost good lines or kept a bad one");
+      Check(report.warnings.size()==4, "Forgiving load: not one warning per bad line");
+      Check(report.warnings[0].find("line 2 (resolution_scale = 7)")!=std::string::npos &&
+            report.warnings[1].find("outrun_future_option")!=std::string::npos &&
+            report.warnings[2].find("line 6 (outrun_hud = 1)")!=std::string::npos &&
+            report.warnings[3].find("not a setting")!=std::string::npos, "Warnings don't name their lines");
+      const std::vector<std::pair<std::string,std::string>> taken =
+          {{"fullscreen","true"},{"show_fps","true"},{"outrun_hud","2"},{"gpu_native_msaa","8"}};
+      Check(report.taken==taken, "Forgiving load: lines taken wrong");
+      SettingsSession keep(*loaded);
+      keep.Stage(15,1);
+      Check(keep.Accept(path,error), "Accept after a forgiving load failed");
+      std::ifstream in(path); std::string saved((std::istreambuf_iterator<char>(in)), {});
+      Check(saved.find("outrun_future_option = 3   # a newer version's\n")!=std::string::npos,
+            "Accept lost a key it doesn't know");
+      Check(saved.find("not a setting")==std::string::npos && saved.find("resolution_scale = 1\n")!=std::string::npos,
+            "Accept kept a bad line");
+      Check(LoadSettings(path,report).has_value() && report.warnings.size()==1 && (*LoadSettings(path,report))[15]==1,
+            "Saved file doesn't reload with only the unknown key left out");
+      Check(!KnownSettingsKey("outrun_future_option") && KnownSettingsKey("outrun_wheel"), "KnownSettingsKey");
+    }
     std::filesystem::remove(path);
     std::filesystem::remove(directory);
-    std::cout << "PASS: staged/committed separation, Cancel, atomic Accept/reload, locked-file preservation, legacy VSync migration, renderer/API, API written only once picked, Textures card, malformed input, game language, steering wheel\n";
+    std::cout << "PASS: staged/committed separation, Cancel, atomic Accept/reload, locked-file preservation, legacy VSync migration, renderer/API, API written only once picked, Textures card, malformed input, game language, steering wheel, forgiving load\n";
     return 0;
   } catch (const std::exception& e) { std::cerr << e.what() << " (evidence: " << directory << ")\n"; return 1; }
 }

@@ -5,7 +5,10 @@
 // highlight, heavy italic lettering and the footer's key caps or pad buttons.
 //
 // Rows: the device (Keyboard / Controller), the seven driving actions with two
-// places each, and Restore Defaults. A (Enter, Space, a click) on a place waits
+// places each, Restore Defaults, then Button Prompts and Controller Icons
+// (pad_icons.h; moved here from Settings and the pause menu's Settings on
+// 29 December 2026 to free rows there): Left/Right or A change them, live, and
+// Back saves them in pc-settings.toml (pc_menu.h SavePromptSettings). A (Enter, Space, a click) on a place waits
 // for the next key or controller input, which takes that place (and leaves any
 // other action it was on); X (Delete) empties a place; B (Esc, Backspace, a
 // right click) closes the box and saves input-bindings.toml. Changes apply at
@@ -15,6 +18,8 @@
 #include "input_bindings.h"
 #include "keyboard_prompt.h"
 #include "menu_pointer.h"
+#include "pad_icons.h"
+#include "pc_menu.h"
 #include "prompt_bar.h"
 #include "test_script.h"
 #include <rex/cvar.h>
@@ -106,9 +111,12 @@ uint16_t PadPressed(bool& idle, bool& start) {
   return best;
 }
 
-constexpr float kPanelW = 1000, kRowH = 42, kRowGap = 8;
+constexpr float kPanelW = 1000, kRowH = 40, kRowGap = 6, kSectionGap = 10;
 constexpr int kDeviceRow = 0, kFirstAction = 1, kRestoreRow = kFirstAction + b::kActionCount;
-constexpr int kRows = kRestoreRow + 1;
+constexpr int kPromptsRow = kRestoreRow + 1, kIconsRow = kPromptsRow + 1;
+constexpr int kRows = kIconsRow + 1;
+const char* const kPromptNames[] = {"Automatic", "Keyboard and Mouse", "Controller"};
+const char* const kIconNames[] = {"Automatic", "Xbox 360", "Xbox", "PlayStation", "Nintendo", "Steam Deck"};
 
 class Box final : public rex::ui::ImGuiDialog {
  public:
@@ -120,6 +128,8 @@ class Box final : public rex::ui::ImGuiDialog {
   rex::ui::Window* window_;
   std::vector<KeyCode> keys_;
   bool open_ = false, closing_ = false, waitRelease_ = true, changed_ = false;
+  unsigned prompts_ = 0, icons_ = 0;  // Button Prompts, Controller Icons (pad_icons.h)
+  bool promptsChanged_ = false;
   int device_ = 0;  // 0 keyboard, 1 controller
   int row_ = kFirstAction + b::kAccelerate, slot_ = 0;
   b::DeviceBindings keyboard_, controller_;
@@ -141,7 +151,9 @@ class Box final : public rex::ui::ImGuiDialog {
 
   void Open() {
     open_ = true;
-    closing_ = capturing_ = changed_ = false;
+    closing_ = capturing_ = changed_ = promptsChanged_ = false;
+    prompts_ = outrun::pad_icons::ButtonPrompts();
+    icons_ = outrun::pad_icons::ControllerIcons();
     waitRelease_ = true;  // the press that chose the card
     previous_ = 0;
     config_ = b::GameConfig();
@@ -158,6 +170,20 @@ class Box final : public rex::ui::ImGuiDialog {
   }
 
   void Close() {
+    if (promptsChanged_) {
+      std::string error;
+      if (!outrun::pc_menu::SavePromptSettings(prompts_, icons_, error)) {
+        REXLOG_ERROR("Button Mapping: could not save Button Prompts / Controller Icons: {}", error);
+        if (note_.rfind("Could not save", 0) != 0) {
+          note_ = "Could not save Button Prompts and Controller Icons (" + error + "). They stay until the game closes.";
+          noteWarn_ = true;
+          waitRelease_ = true;
+          promptsChanged_ = false;  // Back again closes
+          return;
+        }
+      }
+      promptsChanged_ = false;
+    }
     if (changed_) {
       b::Set(keyboard_, controller_);
       std::string error;
@@ -214,7 +240,25 @@ class Box final : public rex::ui::ImGuiDialog {
     Apply();
   }
 
+  // Button Prompts / Controller Icons: one step (wrapping), live.
+  void StepChoice(int step) {
+    const bool prompts = row_ == kPromptsRow;
+    unsigned& value = prompts ? prompts_ : icons_;
+    const int count = prompts ? 3 : 6;
+    value = unsigned((int(value) + step + count) % count);
+    if (prompts) outrun::pad_icons::SetButtonPrompts(value);
+    else outrun::pad_icons::SetControllerIcons(value);
+    promptsChanged_ = true;
+    note_.clear();
+    REXLOG_INFO("Button Mapping: {} = {}", prompts ? "Button Prompts" : "Controller Icons",
+                prompts ? kPromptNames[value] : kIconNames[value]);
+  }
+
   void Activate() {
+    if (row_ == kPromptsRow || row_ == kIconsRow) {
+      StepChoice(1);
+      return;
+    }
     if (row_ == kDeviceRow) {
       device_ ^= 1;
       note_.clear();
@@ -256,6 +300,10 @@ class Box final : public rex::ui::ImGuiDialog {
 
   void Move(int rows, int slots) {
     row_ = std::clamp(row_ + rows, 0, kRows - 1);
+    if (row_ == kPromptsRow || row_ == kIconsRow) {
+      if (slots) StepChoice(slots);
+      return;
+    }
     if (row_ == kDeviceRow) {
       if (slots) device_ ^= 1, note_.clear();
       return;
@@ -400,10 +448,12 @@ class Box final : public rex::ui::ImGuiDialog {
     ImDrawList* draw = ImGui::GetForegroundDrawList();
     const Bar bar(draw, scale);
     const float panelW = std::min(kPanelW, gameW - 30);
-    const float titleH = 64, noteH = 66, footerH = 58;
-    const float panelH = titleH + kRows * (kRowH + kRowGap) - kRowGap + noteH + footerH;
+    const float titleH = 56, noteH = 60, footerH = 54;
+    const float panelH = titleH + kRows * (kRowH + kRowGap) - kRowGap + kSectionGap + noteH + footerH;
     const float x0 = (gameW - panelW) / 2, y0 = std::floor((720 - panelH) / 2), x1 = x0 + panelW, y1 = y0 + panelH;
-    auto rowTop = [&](int row) { return y0 + titleH + row * (kRowH + kRowGap); };
+    auto rowTop = [&](int row) {  // a gap sets Button Prompts and Controller Icons apart from the bindings
+      return y0 + titleH + row * (kRowH + kRowGap) + (row >= kPromptsRow ? kSectionGap : 0);
+    };
     // Places: two boxes on the right of each action row.
     const float slotW = std::min(250.f, (panelW - 330) / 2), slotGap = 14;
     auto slotX = [&](int slot) { return x1 - 30 - (b::kSlots - slot) * slotW - (b::kSlots - 1 - slot) * slotGap; };
@@ -433,6 +483,8 @@ class Box final : public rex::ui::ImGuiDialog {
         if (underTab >= 0) {
           device_ = underTab;
           note_.clear();
+        } else if (underRow == kPromptsRow || underRow == kIconsRow) {
+          StepChoice(mx < x1 - 30 - 170 ? -1 : 1);  // the value's left arrow half steps back
         } else if (underRow >= kFirstAction && underRow < kRestoreRow && underSlot < 0) {
           // a click on the action's name: its first empty place, else the first
           slot_ = !Device().slots[row_ - kFirstAction][0] ? 0 : !Device().slots[row_ - kFirstAction][1] ? 1 : 0;
@@ -494,6 +546,24 @@ class Box final : public rex::ui::ImGuiDialog {
         bar.Text(origin.x + (x0 + 44) * scale, mid, "Restore Defaults", white, true, 28);
         continue;
       }
+      if (row == kPromptsRow || row == kIconsRow) {
+        // As the game's option rows: the name on the left, the value between arrows on the right.
+        const bool lit = row_ == row;
+        capsule(x0 + 20, top, x1 - 20, bottom, lit, false);
+        bar.Text(origin.x + (x0 + 44) * scale, mid, row == kPromptsRow ? "Button Prompts" : "Controller Icons", white,
+                 true, 28);
+        const char* value = row == kPromptsRow ? kPromptNames[prompts_] : kIconNames[icons_];
+        const float centre = x1 - 30 - 170, half = 150, ah = 9;
+        const float w = bar.Text(0, 0, value, white, false, 26);
+        bar.Text(origin.x + centre * scale - w / 2, mid, value, white, true, 26);
+        const ImU32 arrow = lit ? white : IM_COL32(150, 200, 255, 255);
+        const float cy = top + kRowH / 2;
+        draw->AddTriangleFilled(at(centre - half, cy), at(centre - half + ah * 1.4f, cy - ah),
+                                at(centre - half + ah * 1.4f, cy + ah), arrow);
+        draw->AddTriangleFilled(at(centre + half, cy), at(centre + half - ah * 1.4f, cy + ah),
+                                at(centre + half - ah * 1.4f, cy - ah), arrow);
+        continue;
+      }
       const int action = row - kFirstAction;
       const bool rowLit = row_ == row;
       capsule(x0 + 20, top, x1 - 20, bottom, false, !rowLit);
@@ -517,7 +587,11 @@ class Box final : public rex::ui::ImGuiDialog {
     // The note: what just happened, or what the player can rely on.
     {
       std::string line1 = note_, line2;
-      if (line1.empty()) {
+      if (line1.empty() && row_ == kPromptsRow) {
+        line1 = "The buttons the menus and races show. Automatic follows the device used last.";
+      } else if (line1.empty() && row_ == kIconsRow) {
+        line1 = "The controller pictures in those prompts. Automatic follows the controller plugged in.";
+      } else if (line1.empty()) {
         if (device_) {
           line1 = "Start pauses. Menus always use the D-pad, left stick, A and B.";
           line2 = controller_.custom ? "Each action goes to the game as Configuration " + std::string(1, char('A' + config_)) + " expects."

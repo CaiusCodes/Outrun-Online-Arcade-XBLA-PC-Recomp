@@ -161,6 +161,13 @@ for ever. A result at another address is now unmapped and handled as EEXIST. The
 kernels without PROCMAP_QUERY also reads the file with read() and parses it by hand, as every write-watch fault
 goes through it there.
 
+`sdk-commit-without-maps.patch` (24 December 2026, Linux only, after sdk-procmap-query.patch, with or without
+sdk-old-kernel.patch; not tried with sdk-macos.patch): a commit on memory already reserved went through
+IsRangeFullyMapped, which reads all of /proc/self/maps on every kernel, PROCMAP_QUERY or not. The game commits memory
+several times when it starts a sound effect (MmAllocatePhysicalMemoryEx): on an Android phone each hit against a
+barrier held the game thread for 0.1 to 0.25 s. mprotect alone now does the usual commit; it fails with ENOMEM when
+part of the range is not mapped, and the old path follows. Measured on the phone only; a PC reads that file faster.
+
 `sdk-arm64-barriers.patch` (23 December 2026, ARM64 only, for the SDK that generates the code): the code generator
 wrote nothing for sync, lwsync and eieio, which is enough on x86 only. They become sequentially consistent,
 acquire-release and release fences. On x86 the first would cost a real fence for nothing, so leave it out there.

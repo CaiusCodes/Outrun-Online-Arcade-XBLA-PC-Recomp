@@ -172,6 +172,12 @@ bool StartLauncher(const wchar_t* argument, std::string& error) {
 // "OutRun Online Arcade.exe <argument>" (--update or --manage), beside the
 // resources folder this exe lives in. It inherits OUTRUN_UPDATE_API.
 bool StartLauncher(const wchar_t* argument, std::string& error) {
+  // (Started by RecompLauncher (launcher --play): an update from here would restart the game outside it, without
+  // its achievements bridge, while RecompLauncher took the session as ended. As on Linux.)
+  if (const char* rl = std::getenv("RECOMPLAUNCHER"); rl && *rl && std::string(rl) != "0" && std::wstring(argument) == L"--update") {
+    error = "RecompLauncher keeps OutRun Online Arcade up to date: check for updates there";
+    return false;
+  }
   std::wstring exe(32768, L'\0');
   exe.resize(GetModuleFileNameW(nullptr, exe.data(), DWORD(exe.size())));
   const auto root = std::filesystem::path(exe).parent_path().parent_path();

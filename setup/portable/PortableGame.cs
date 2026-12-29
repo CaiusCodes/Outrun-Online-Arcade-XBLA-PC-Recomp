@@ -109,7 +109,7 @@ namespace Outrun.Setup {
             }journal.committed=true;WriteJson(JournalPath,journal);}catch{RecoverLocked();throw;}
             RecoverLocked();
         }
-        bool AllowedTarget(string name){return new[]{"assets","userdata","cache","logs","outrun.toml","pc-settings.toml","multiplayer-settings.toml","wheel.toml","import-manifest.json"}.Contains(name)||Regex.IsMatch(name,@"^outrun\.toml\.before-lan-[A-Za-z0-9-]+\.bak$");}
+        bool AllowedTarget(string name){return new[]{"assets","userdata","cache","logs","outrun.toml","pc-settings.toml","multiplayer-settings.toml","wheel.toml","input-bindings.toml","textures","screenshots","import-manifest.json"}.Contains(name)||Regex.IsMatch(name,@"^outrun\.toml\.before-lan-[A-Za-z0-9-]+\.bak$");}
         void RecoverLocked() {
             if(!File.Exists(JournalPath))return;var j=json.Deserialize<ImportJournal>(File.ReadAllText(JournalPath));Guid id;
             if(j==null||j.stage==null||j.stage.Length!=40||!j.stage.StartsWith(".import-")||!Guid.TryParseExact(j.stage.Substring(8),"N",out id)||j.moves==null)throw new IOException("Invalid import journal. Keep resources intact and report the error.");
@@ -152,7 +152,8 @@ namespace Outrun.Setup {
                 try {
                     var replacements=new Dictionary<string,string>();string data=Path.Combine(stage,"assets");report(5,"Copying existing game files…");
                     CopyTree(Path.Combine(source,"assets"),data,cancel);GameValidation.Check(data);replacements.Add("assets",data);
-                    var names=new List<string>{"userdata","cache","logs","outrun.toml","pc-settings.toml","multiplayer-settings.toml","wheel.toml"};
+                    // (player files: Button Mapping, texture packs and the AI cache, screenshots too)
+                    var names=new List<string>{"userdata","cache","logs","outrun.toml","pc-settings.toml","multiplayer-settings.toml","wheel.toml","input-bindings.toml","textures","screenshots"};
                     names.AddRange(Directory.GetFiles(source,"outrun.toml.before-lan-*.bak").Select(Path.GetFileName));
                     foreach(string name in names) {
                         string old=Path.Combine(source,name),dest=Path.Combine(Resources,name),copy=Path.Combine(stage,name);

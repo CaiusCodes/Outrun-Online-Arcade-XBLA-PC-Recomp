@@ -57,6 +57,13 @@ if(BUILD_TESTING)
     add_executable(button_pulse_test tests/button_pulse_test.cpp)
     target_include_directories(button_pulse_test PRIVATE src)
     add_test(NAME keyboard_button_pulse COMMAND button_pulse_test)
+    add_executable(vertex_locations_test tests/vertex_locations_test.cpp)
+    target_include_directories(vertex_locations_test PRIVATE src)
+    add_test(NAME vulkan_vertex_locations COMMAND vertex_locations_test)
+    add_executable(log_privacy_test tests/log_privacy_test.cpp)
+    target_compile_features(log_privacy_test PRIVATE cxx_std_17)
+    target_include_directories(log_privacy_test PRIVATE src)
+    add_test(NAME log_privacy_user_folder COMMAND log_privacy_test)
 endif()
 
 set(CMAKE_CXX_STANDARD 23)
@@ -134,6 +141,8 @@ set(OUTRUN_SOURCES
     src/voice_keep_confirm.cpp
     src/keyboard_context.cpp
     src/player_log.cpp
+    src/log_privacy.cpp
+    src/config_recovery.cpp
     src/crash_report.cpp
     src/gpu_hang_watch.cpp
     src/controller_prompts.cpp
@@ -183,7 +192,7 @@ list(APPEND OUTRUN_SOURCES src/update_prompt.cpp)
 
 # The release version: the title screen (src/build_label.cpp), the build label
 # and the executable's file version (src/outrun.rc.in).
-set(OUTRUN_VERSION "0.9.4")
+set(OUTRUN_VERSION "0.9.5")
 # The file version is four numbers: X.Y[.Z] and a letter as the fourth (0.9.1 = 0,9,1,0; a letter suffix such as 0.9a = 0,9,0,1).
 string(REGEX MATCH "^([0-9]+)\.([0-9]+)(\.([0-9]+))?([a-z]?)" _or_v "${OUTRUN_VERSION}")
 set(_or_patch "${CMAKE_MATCH_4}")
@@ -201,6 +210,8 @@ if(WIN32)
     configure_file(src/outrun.rc.in "${CMAKE_CURRENT_BINARY_DIR}/outrun.rc" @ONLY)
     add_executable(outrun WIN32 ${OUTRUN_SOURCES})
     target_sources(outrun PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/outrun.rc")
+    # UTF-8 as the process code page: folders with non-English letters (src/outrun-utf8.manifest).
+    target_sources(outrun PRIVATE src/outrun-utf8.manifest)
 else()
     add_executable(outrun ${OUTRUN_SOURCES})
 endif()

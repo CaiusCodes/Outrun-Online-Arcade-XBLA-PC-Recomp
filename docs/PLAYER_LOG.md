@@ -49,7 +49,9 @@ and send the whole `resources\logs` folder.
      past the goal from stage 1 (Continuous Mode), the stage lines and the
      mark say ` lap N` and the route starts again for that lap.
    - `goal reached after stage 5 ...`, then `race N end (ranking|back to
-     menus|back to title): reached stage N ..., goal C, race m:ss.ss`.
+     menus|back to title|retry): reached stage N ..., goal C, race m:ss.ss`.
+     Pause > Retry ends the race (`retry`) and the next one starts at once
+     (the race's first stage loads again about 5 s after the pause menu).
    - The race clock is the port's own: seconds of Swaps from the start line,
      paused time left out. It is close to, not equal to, the game's HUD time.
 4. **F8 = mark a bug**: with the game window in front, F8 writes
@@ -137,7 +139,9 @@ LLLL, 3x game speed, countdown held) showed:
   the forks taken, L or R.
 - `obj_end_<code>` is the ending (goal), `spr_ranking_xst` and
   `ani_SPRANI_RANKING_CVT` the name entry/ranking after a race, and
-  `ani_SPRANI_NAME5<x>` its goal letter.
+  `ani_SPRANI_NAME5<x>` goal letters (the ranking table loads the other
+  entries' letters too, so the log takes a stage-5 goal's letter from its
+  column: A = left).
 - `CARS\obj_plcar_<model>_smt.sz` is the car (the last one loaded before a
   race; car select previews load each car).
 - Time Attack loads ghosts (`Ghosts\gc_*`) or `ani_SPRANI_TAEXTRA`.

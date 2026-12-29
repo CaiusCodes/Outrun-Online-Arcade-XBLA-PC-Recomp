@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace outrun::pc_menu {
@@ -21,7 +22,9 @@ using SettingsValues = std::array<unsigned, 30>; // fullscreen, render scale (kR
                                                 // Smooth Foliage (0 Off, 1 On; gpu_native_smooth_foliage, live);
                                                 // Smooth Picture (0 Off, 1 FXAA, 2 SMAA; gpu_native_post_aa, live);
                                                 // Vehicle Detail (0 Original, 1 High, 2 Ultra;
-                                                // outrun_vehicle_detail, live); rows 21-23 kept free;
+                                                // outrun_vehicle_detail, live); Bloom (0 Off, 1 On; outrun_bloom false/true,
+                                                // live; On when absent); Car Shadows (row 22: 0 Original, 1 High,
+                                                // 2 Ultra; outrun_car_shadows, live); row 23 kept free;
                                                 // Textures card (rows 24-29, setters 1048-1053): AI textures
                                                 // (0 Off, 1 2x, 2 4x), texture pack (0 Off, 1 All, 2+ the folder
                                                 // TexturePacks()[n-2]), Open pack folder (an action: never saved),
@@ -53,7 +56,7 @@ extern const char* const kContrast[3];
 extern const char* const kBlackLevel[3];
 // The nearest choice to a cvar's number.
 unsigned NearestChoice(const char* const choices[3], double value);
-// Help & Options > Settings (and the pause menu's Settings): Button Prompts (outrun_button_prompts: 0 Automatic, 1 Keyboard and Mouse,
+// Help & Options > Button Mapping (in Settings and the pause menu's Settings until 29 Dec 2026): Button Prompts (outrun_button_prompts: 0 Automatic, 1 Keyboard and Mouse,
 // 2 Controller) and Controller Icons (outrun_controller_icons: 0 Automatic, 1 Xbox 360, 2 Xbox, 3 PlayStation,
 // 4 Nintendo, 5 Steam Deck), pad_icons.h. Kept apart from SettingsValues (their own setter ids, pc_menu.cpp);
 // LoadSettings checks them (the cvars load from the file), SaveSettings writes the values set here, only when
@@ -63,6 +66,20 @@ void SetPromptValues(PromptValues values);
 PromptValues GetPromptValues();
 // A dedicated, validated TOML file; original outrun.toml is never rewritten.
 std::optional<SettingsValues> LoadSettings(const std::filesystem::path& path);
+// What a forgiving load (LoadSettings with a report) found: the lines it took, as key and TOML value, in file
+// order, and one warning per line it left out (malformed, an unknown key, a bad value or a repeated key), which
+// names the line. A file with warnings can't go to the SDK's TOML reader as it is (one bad line fails it all):
+// the game sets the taken lines' cvars itself (pc_menu.cpp).
+struct LoadReport {
+  std::vector<std::pair<std::string, std::string>> taken;
+  std::vector<std::string> warnings;
+};
+// Forgiving: each line on its own; a bad one is left out with a warning, the rest kept; a missing key takes its
+// default. Throws only when the file can't be read (or is over 4 KB).
+std::optional<SettingsValues> LoadSettings(const std::filesystem::path& path, LoadReport& report);
+// Whether this version reads `key` in pc-settings.toml. Lines with any other key are kept by SaveSettings as
+// they were (a newer version's setting, say), so an Accept doesn't lose them.
+bool KnownSettingsKey(const std::string& key);
 // write_api: write the gpu line (Graphics API). It is written only once the
 // player has picked it, so "auto" (Vulkan under Wine/Proton, graphics_api.h)
 // stays in force until then. Files from this version say so in their first line.
