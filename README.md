@@ -4,9 +4,9 @@
 
 <img src="docs/screenshots/title.jpg" alt="OutRun Online Arcade title screen" width="100%">
 
-A native Windows and Linux PC port of **OutRun Online Arcade** SEGA's 2009 Xbox 360 arcade racer.
+A native Windows and Linux PC port of **OutRun Online Arcade**, SEGA's 2009 Xbox 360 arcade racer.
 
-Up to 4K and **60 FPS**, ultrawide screens, an HD HUD, keyboard, mouse and controller support with button mapping, and LAN multiplayer.
+Play at up to 4K and **60 FPS**, on ultrawide screens, with an HD HUD, controller, keyboard, mouse or steering wheel, and LAN multiplayer.
 
 ### [Download&nbsp;for&nbsp;Windows](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/releases/latest) &nbsp;·&nbsp; [Download&nbsp;for&nbsp;Linux](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/releases/latest)
 
@@ -20,48 +20,37 @@ Free and open-source.
 
 ## Features
 
-### Graphics & Performance
+### Graphics
 
-- **Native renderer:** Plume on Direct3D 12 or Vulkan (Vulkan on Linux)
-- **Resolution:** windowed or fullscreen at 720p, 1080p, 1440p or 4K
-- **Frame rate:** 60 FPS, V-Sync on or off (**Graphics → V-Sync**) and an optional FPS counter
-- **FPS (experimental):** 60 (default), 90 to 240, Unlimited or Display Refresh Rate, with blended in-between frames for high refresh rate screens; the game itself still runs at 60
-- **Render Scale:** 1x, 2x or 3x
-- **Anti-aliasing and texture filtering:** up to 8x MSAA (4x by default) and up to 16x anisotropic filtering
-- **Image filters:** AMD FSR or sharpening
-- **Aspect ratio:** Auto, 4:3, 16:9, 16:10, 21:9 or 32:9; ultrawide screens show more to the sides, with the HUD at the screen edges or in the centre
-- **Car reflections:** Original (Xbox 360), High or Ultra
-- **HUD:** Original, Sharp, HD (redrawn at high resolution) or Off, also from the pause menu
-- **Vehicle Detail** (Original, High, Ultra): traffic cars keep their detailed models and cast shadows further away
-- **Picture settings:** vivid colours, contrast and black level
-- **Shader cache:** shaders are prepared once on your PC so races start smoothly
+- **Up to 4K**, windowed or fullscreen, at 60 FPS
+- **Render Scale** from 25% to 3x: draw the game sharper than your screen, or lighter for a weak graphics chip
+- **Smoother edges:** Anti-Aliasing up to 8x, plus **Smooth Foliage** for leaves and fences and **Smooth Picture** (FXAA or SMAA)
+- **HD HUD**, redrawn at high resolution for every car and language; or choose Original, Sharp or Off
+- **Ultrawide screens** (21:9 and 32:9) show more of the road, with the HUD at the screen edges or in the centre
+- **Vehicle Detail:** traffic cars keep their detail and shadows further down the road
+- **Car Shadows:** sharper, smoother shadows for traffic and rival cars
+- **Reflections:** Original, High or Ultra reflections on your car
+- **Bloom:** turn the soft glow around bright lights on or off
+- **Textures (experimental):** sharper textures upscaled by AI on your own PC, or your own texture packs
+- **FPS (experimental):** 90 to 240 FPS, Unlimited or your screen's refresh rate
+- Texture filtering, AMD FSR or sharpening, V-Sync, and colour, contrast and black level settings
 
-### Controls & Quality of Life
+Change these in **Help & Options** from the main menu. Most are in the pause menu too.
 
-- **Controller support:** Xbox, PlayStation, Nintendo and Steam Deck controllers with the original console controls
-- **Button Mapping:** choose the keys and controller buttons for each driving action in **Help & Options**
-- **Keyboard support:** play the whole game on a keyboard
-- **Mouse in every menu:** hover, click, right-click to go back, wheel to scroll and clickable prompts
-- **Button prompts:** icons that match your controller, or your keyboard keys when you use the keyboard
-- **Game language:** English, German, Spanish, French or Italian, chosen on the setup screen
-- **High-score initials:** entered directly in the ranking table with a controller or keyboard
-- **Exit Game:** quit from the main menu
-- **Built-in updater:** **Help & Options → Check for Updates** on Windows and Linux
-- **Portable installation:** game files, saves and settings stay in the game folder
+### Controls
 
-### Multiplayer
+- **Controllers:** Xbox, PlayStation, Nintendo and Steam Deck, with button icons that match yours
+- **Keyboard and mouse:** play the whole game on a keyboard, and use the mouse in every menu
+- **Button Mapping:** choose your own keys and buttons for driving
+- **Steering wheel (Windows):** Thrustmaster T598 with force feedback and the TH8A shifter, turned on in setup
 
-- **LAN multiplayer:** host and join races on your local network
-- **Online play over a virtual LAN:** works with Radmin VPN, ZeroTier, Tailscale and Hamachi
-- **Lobby discovery:** lobbies are found automatically, with a manual host address as a fallback
-- **Online name and ping:** set in **Multiplayer → Multiplayer Options**
+### Everything else
 
-### Improvements & Fixes
-
-- **Faithful rendering:** matches the original look across all 15 stages and the endings
-- **Audio fixes:** clicks, loops, engine pops, start volume and cut-off announcer lines
-- **Smooth frame pacing:** no regular hitch every few seconds, and no stutter waves at 60 FPS on 75, 100, 144 and 165 Hz screens (Direct3D 12)
-- **Any controller everywhere:** PlayStation, Nintendo and other controllers can enter high-score initials and type an online name
+- **Five languages:** English, German, Spanish, French and Italian
+- **LAN multiplayer:** race on your local network, or online over a virtual LAN such as Radmin VPN, ZeroTier, Tailscale or Hamachi
+- **RecompLauncher:** install and start the game from RecompLauncher, with support for its achievements
+- **Built-in updates:** Help & Options → Check for Updates
+- **Portable:** game files, saves and settings stay in the game folder
 
 ## Screenshots
 
@@ -79,31 +68,31 @@ Free and open-source.
   </tr>
 </table>
 
-## Download & Installation
+## Installation
 
 1. Download the [Windows](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/releases/latest) or [Linux](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/releases/latest) release and extract the **OutRun Online Arcade** folder anywhere you can write to (not Program Files).
 2. Run `OutRun Online Arcade.exe` on Windows or `OutRun Online Arcade.sh` on Linux.
-3. Select your OutRun Online Arcade XBLA package. On Linux it's found automatically next to the game folder, in Downloads, on the Desktop or in your home folder.
-4. Choose your options and click **Play** (on Linux the game starts after the import; all options are in **Help & Options**).
+3. Select your OutRun Online Arcade XBLA package, choose your options and click **Play**. On Linux, the package is found automatically next to the game folder, in Downloads, on the Desktop or in your home folder, and the game starts after the import.
 
-The first launch imports the game files from your package and only happens once. Your package is never changed and isn't needed afterwards.
+The game files are imported from your package once. Your package isn't changed and isn't needed afterwards.
 
-**To reopen setup:** on Windows, choose **Help & Options → Setup** in the game, or hold **Shift** while launching `OutRun Online Arcade.exe`. On Linux, run `OutRun Online Arcade.sh --setup` to import the game again.
+- **Steam Deck:** see [Steam Deck setup](docs/steam-deck.md).
+- **Change setup later:** Help & Options → Setup in the game on Windows, or `OutRun Online Arcade.sh --setup` on Linux.
 
-Playing on a Steam Deck? See [Steam Deck setup](docs/steam-deck.md).
+### Updating
+
+Open **Help & Options → Check for Updates** and choose **Update**. Your saves, settings, button mappings, texture packs and imported game files are kept. You can also download the new release and extract it over your old folder. See [what's new](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/releases).
 
 ### System Requirements
 
-- **Windows:** Windows 10 or 11 (64-bit) with a Direct3D 12 or Vulkan compatible graphics card
-- **Linux:** 64-bit (x86-64) with Vulkan 1.2 drivers, glibc 2.39 or newer, and Python 3 and curl for importing and updates
-- **CPU:** x86-64 with SSE4.2 and POPCNT (Intel Core i3/i5/i7 from 2008 on, AMD FX, Ryzen or newer); AVX isn't needed
+- **Windows:** Windows 10 or 11 (64-bit) with a Direct3D 12 or Vulkan graphics card
+- **Linux:** 64-bit (x86-64), Vulkan 1.2, glibc 2.39 or newer, Python 3 and curl
+- **CPU:** x86-64 with SSE4.2 and POPCNT (Intel Core i3/i5/i7 from 2008 on, AMD FX, Ryzen or newer)
 - Your own **OutRun Online Arcade** XBLA package (Title ID `58410968`, revision `0.0.1.5`). DLC isn't imported
 
 ## Controls
 
-Open **Help & Options** from the main menu or the pause menu to change settings. **Help & Options → Button Mapping** sets the keys and controller buttons for each driving action (steer, accelerate, brake, gear up, gear down, change view), up to two of each, saved in `resources/input-bindings.toml`. Menus keep their usual buttons.
-
-Xbox, PlayStation, Nintendo and Steam Deck controllers use the original console controls. Button prompts follow the controller you use and switch to keyboard keys when you use the keyboard; pick them yourself under **Settings → Button Prompts** and **Controller Icons**.
+Controllers use the original console controls. To change the driving controls, open **Help & Options → Button Mapping**, which takes up to two keys or buttons for each action. **Button Prompts** and **Controller Icons** are there too.
 
 <details>
 <summary><b>Default keyboard and mouse controls</b></summary>
@@ -125,47 +114,41 @@ Xbox, PlayStation, Nintendo and Steam Deck controllers use the original console 
 
 </details>
 
-## Updates
+## Troubleshooting
 
-Use **Help & Options → Check for Updates**. On Windows and Linux, **Update** closes the game, installs the new version and starts it again, keeping your imported game files, saves and settings. For detailed changes, see the [releases](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/releases).
+- **Black screen or graphics problems:** the game picks Direct3D 12 or Vulkan for you. To try the other one, see [Troubleshooting](docs/troubleshooting.md).
+- **Slow on an older PC:** lower **Render Scale** to 75% or 50% and turn Anti-Aliasing down.
+- **Windows warnings:** SmartScreen may warn about the unsigned program, and Windows Firewall may ask about multiplayer.
 
-## Known Limitations
-
-- The Linux version has mostly been tested on the Steam Deck.
-- Mostly tested on NVIDIA graphics; AMD and Intel GPUs have had less testing.
-- LAN play between different PCs has had limited testing.
-- Windows SmartScreen may warn about the unsigned executable.
-- Windows Firewall may ask for permission for multiplayer.
+Most testing was on NVIDIA graphics and the Steam Deck. AMD and Intel graphics, the steering wheel and LAN play between PCs have had less.
 
 ## Reporting Issues
 
-Close the game, then [open a GitHub Issue](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/issues):
+Close the game, then [open a GitHub Issue](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/issues) with:
 
-- Attach the newest log from `resources/logs` (the highest `outrun_NNN.log`). If the game crashed on Windows, attach the `crash-*.txt` file there too.
-- Say what happened, roughly when, and where (stage or menu).
-
-The log already lists your system, graphics card, driver and settings. Setup won't accept your package, or something else isn't working? See [Troubleshooting](docs/troubleshooting.md).
+- the newest log from the `resources/logs` folder, and any `crash-*.txt` file there
+- what happened, and where (stage or menu)
 
 ## Building from Source
 
-**Windows:** you'll need Visual Studio 2022 or later with the C++ tools, LLVM/Clang, CMake 3.25+, Ninja, Python 3 and your own copy of the game. The steps are in [docs/BUILDING.md](docs/BUILDING.md).
+See [Windows](docs/BUILDING.md), [Linux](docs/LINUX.md), [Linux on ARM64](docs/LINUX-ARM64.md), or [macOS](docs/MACOS.md) (in progress, not released yet).
 
-**Linux:** see [docs/LINUX.md](docs/LINUX.md) (clang 20 in an Ubuntu 24.04 container, `tools/linux` and `tools/make_linux_release.sh`).
+## Credits
 
-**macOS (Apple Silicon):** a port is in progress and not released yet; see [docs/MACOS.md](docs/MACOS.md).
+- [ReXGlue](https://github.com/rexglue/rexglue-sdk) by Tom Clay and contributors: static recompilation (with Xenia-derived code)
+- [Plume](https://github.com/zolaware/plume) and [XenosRecomp](https://github.com/hedge-dev/XenosRecomp): rendering and shader translation
+- [darkuni/outrun-arcade-recomp](https://github.com/darkuni/outrun-arcade-recomp): fixes for a startup crash and sound
+- [igorgump/outrun-t598-wheel](https://github.com/igorgump/outrun-t598-wheel): Thrustmaster wheel support
+- [ArthurReboulSalze](https://github.com/ArthurReboulSalze): Render Scale below 1x and the ARM64 build
+- [ARM-ed2097](https://github.com/ARM-ed2097): waterfall and sound freeze fixes for ARM64 Linux
+- [naymapl](https://github.com/naymapl): the macOS port
+- [Kenney's Input Prompts](https://kenney.nl/assets/input-prompts) (CC0): button icons
+- [SMAA](https://github.com/iryoku/smaa) and AMD FidelityFX FSR/CAS: anti-aliasing and image filters
+- [ncnn](https://github.com/Tencent/ncnn), [stb](https://github.com/nothings/stb) and [PBRify](https://github.com/Kim2091/PBRify_Remix) by Kim2091: AI texture upscaling and texture packs
+- [Recomp Achievements](https://github.com/elripalda/RecompAchievements) by Ripalda, and rcheevos: RecompLauncher achievements
+- [SDL3](https://www.libsdl.org/), [libmspack](https://github.com/kyz/libmspack), [Tracy](https://github.com/wolfpld/tracy), Microsoft's DirectX Shader Compiler and Extract-STFS / Velocity
 
-## Development & Credits
-
-- [ReXGlue](https://github.com/rexglue/rexglue-sdk) by Tom Clay and contributors – Static recompilation framework (with Xenia-derived code).
-- [Plume](https://github.com/zolaware/plume) and [XenosRecomp](https://github.com/hedge-dev/XenosRecomp) – Native rendering and shader translation.
-- [SDL3](https://www.libsdl.org/), [libmspack](https://github.com/kyz/libmspack), [Tracy](https://github.com/wolfpld/tracy), AMD FidelityFX FSR/CAS and Microsoft's DirectX Shader Compiler.
-- Extract-STFS / Velocity – Xbox 360 package (STFS) layout used by the importer.
-- [darkuni/outrun-arcade-recomp](https://github.com/darkuni/outrun-arcade-recomp) (MIT) – Fixes for a startup crash, sound start latency and cut-off sounds.
-- [Kenney's Input Prompts](https://kenney.nl/assets/input-prompts) (CC0) – Controller and keyboard button icons.
-- [ncnn](https://github.com/Tencent/ncnn) (BSD-3, with glslang), [stb](https://github.com/nothings/stb) (public domain) and [PBRify_UpscalerSPANV4](https://github.com/Kim2091/PBRify_Remix) by Kim2091 (CC0) – Textures: AI upscaling made on your own PC, texture dumps and texture packs.
-- [naymapl](https://github.com/naymapl) – macOS (Apple Silicon) port.
-
-The project's own game-port code is released under [The Unlicense](LICENSE). Third-party components keep their own licences; see [packaging/licenses](packaging/licenses).
+The project's own code is released under [The Unlicense](LICENSE). Third-party parts keep their own licences: see [packaging/licenses](packaging/licenses).
 
 ---
 
