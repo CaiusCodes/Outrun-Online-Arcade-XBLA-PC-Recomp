@@ -1,4 +1,5 @@
 #include "log_privacy.h"
+#include "log_writer.h"
 
 #include <rex/logging.h>
 #include <spdlog/pattern_formatter.h>
@@ -58,16 +59,32 @@ void Install() {
     folders.push_back({z, "~", true});
   }
 #endif
-  if (folders.empty()) return;
-  const std::shared_ptr<spdlog::logger> core = rex::GetLogger();
-  if (!core) return;
+  // Every category of the SDK's, made now: a logger made later would write to the file by itself (log_writer.h).
+  for (const rex::LogCategoryId id : {rex::log::core(), rex::log::cpu(), rex::log::apu(), rex::log::gpu(),
+                                      rex::log::krnl(), rex::log::sys(), rex::log::fs()})
+    (void)id;
   const std::string pattern = rex::LogConfig{}.file_pattern;
-  int files = 0;
-  for (const auto& sink : core->sinks())  // (the file sink is shared by every category's logger)
-    if (std::dynamic_pointer_cast<spdlog::sinks::rotating_file_sink_mt>(sink)) {
-      sink->set_formatter(std::make_unique<Formatter>(pattern, folders));
-      ++files;
+  spdlog::sink_ptr file, writer;  // (the file sink is shared by every category's logger)
+  int loggers = 0;
+  for (const rex::LogCategoryEntry& category : rex::GetAllCategories()) {
+    if (!category.logger) continue;
+    for (spdlog::sink_ptr& sink : category.logger->sinks()) {
+      if (!file && std::dynamic_pointer_cast<spdlog::sinks::rotating_file_sink_mt>(sink)) {
+        file = sink;
+        if (!folders.empty()) file->set_formatter(std::make_unique<Formatter>(pattern, folders));
+        writer = std::make_shared<outrun::log_writer::Writer>(file);
+      }
+      if (file && sink == file) {
+        sink = writer;
+        ++loggers;
+      }
     }
-  REXLOG_INFO("Log: the user folder is written as {}{}", kAs, files ? "" : " (no log file found: not applied)");
+  }
+  if (!file) {
+    REXLOG_INFO("Log: no log file found");
+    return;
+  }
+  REXLOG_INFO("Log: {}written by its own thread ({} categories)",
+              folders.empty() ? std::string() : std::string("the user folder is written as ") + kAs + "; ", loggers);
 }
 }  // namespace outrun::log_privacy

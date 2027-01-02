@@ -28,6 +28,30 @@ STEAM DECK
 - The controller works as an Xbox pad. Start the game once in Desktop Mode
   first if you want to import with the file chooser there.
 
+EXTRA COURSES (OPTIONAL)
+The game is complete without these. If you own one or both of these other games,
+you can add courses and songs from them. None of their files are included.
+- OutRun 2006: Coast 2 Coast adds 15 OutRun 2 courses, 21 songs, and courses in
+  reverse: those 15 and the 15 of this game.
+  Works: the PC version (its installed folder, the one with Stage and Scripts in
+  it) or the original Xbox version (a disc image, .iso). You need only one; the
+  songs play on Linux from the PC version only.
+- OutRun 2 for the original Xbox (a disc image, .iso) adds 4 Scud Race and 3
+  Daytona USA 2 courses and 2 more songs. It doesn't add the OutRun 2 courses:
+  those come from Coast 2 Coast. Without songs from the PC version, 11 of the
+  Coast 2 Coast songs play from this disc image too.
+The PlayStation 2 and PSP versions don't work, and neither do packed files (zip,
+7z, rar, chd): unpack them first.
+In the game: Help & Options > Extra Courses, also in Game Mode with the
+controller. Copies in your home folder, Downloads, Desktop, Games or on a memory
+card are found; anywhere else choose the folder or file. Or from a terminal:
+   "./OutRun Online Arcade.sh" --add-courses <folder or .iso>
+   "./OutRun Online Arcade.sh" --remove-courses outrun2   (or scud-daytona, all)
+Your copies are only read. Keep them where they are: the songs play from there.
+Updates keep the added courses. If you added Coast 2 Coast with an earlier
+version, choose Add again to get the courses in reverse.
+The converted courses take about 190 MB (Coast 2 Coast) and 30 MB (OutRun 2).
+
 CONTROLS
 A controller is recommended. Keyboard: W accelerate, S brake, A/D steer,
 Space = A, Backspace = B, Enter = Start, Q = X, E = Y, Z = LB, C = RB.
@@ -47,8 +71,10 @@ DIFFERENCES FROM THE WINDOWS VERSION
   closes the game, downloads the Linux release, checks it, replaces the program
   files and starts the game again. Your game files, saves and settings are kept.
   (Needs curl and Python 3; from a terminal: "./OutRun Online Arcade.sh" --update.)
-- Help & Options > Setup is part of the Windows version: use --setup to import
-  the game files again.
+- Help & Options has Extra Courses where Windows has Setup. To import the game
+  files again: "./OutRun Online Arcade.sh" --setup
+- Songs from an Xbox disc image of Coast 2 Coast only play on Windows. The PC
+  version's songs and those of the OutRun 2 disc image play here too.
 
 LICENCES
 See the licenses folder. OutRun is a trademark of SEGA. This project is not

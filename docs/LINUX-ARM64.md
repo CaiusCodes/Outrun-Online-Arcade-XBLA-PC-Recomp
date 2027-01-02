@@ -65,7 +65,7 @@ What the test used, all as root:
 the pictures it hands over, not the ones the screen shows. Android's display statistics (`dumpsys SurfaceFlinger
 --timestats`) and the X server's log show fewer.
 
-| Render Scale | Game's counter, races on Palm Beach | On the screen, through Termux:X11 |
+| Render Scale | Game's counter, races on Sunny Beach | On the screen, through Termux:X11 |
 |---|---|---|
 | 1x | the graphics chip needed 59 ms a frame at the start line: not playable | |
 | 50% | 51 to 53 FPS on average | about 31 FPS, measured on the title screen and main menu (counter: 60) |

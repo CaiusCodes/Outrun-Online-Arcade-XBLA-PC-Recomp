@@ -52,6 +52,16 @@ namespace Outrun.Setup {
             fonts.Add(new KeyValuePair<Control,Font>(control,control.Font));
             foreach(Control child in control.Controls)CollectFonts(child,fonts);
         }
+        // The launcher's LookLabel (portable/LauncherArt.cs) with Wrap or Shrink shortens long text itself. By name, as this file is
+        // also built without LauncherArt.cs (LAN settings).
+        static bool Shortened(Control c) {
+            if(c.GetType().Name!="LookLabel")return false;
+            foreach(string name in new[]{"Wrap","Shrink"}) {
+                var field=c.GetType().GetField(name,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.Public|System.Reflection.BindingFlags.NonPublic);
+                if(field!=null&&field.FieldType==typeof(bool)&&(bool)field.GetValue(c))return true;
+            }
+            return false;
+        }
         static void Check(Control parent,List<string> report,ref int issues) {
             foreach(Control child in parent.Controls) {
                 if(!child.Visible)continue;
@@ -64,7 +74,8 @@ namespace Outrun.Setup {
                     using(var g=child.CreateGraphics())measured=TextRenderer.MeasureText(g,child.Text,child.Font,new Size(child.ClientSize.Width,10000),flags);
                     report.Add(child.GetType().Name+" | "+child.Text.Replace("\n"," / ")+" | "+child.Bounds+" font="+child.Font.Size+" measured="+measured);
                     if(measured.Height>child.ClientSize.Height+1 || measured.Width>child.ClientSize.Width+1) {
-                        report.Add("FAIL: text exceeds control");issues++;
+                        if(Shortened(child))report.Add("OK: shortened with an ellipsis or smaller type, as this label is made to");
+                        else{report.Add("FAIL: text exceeds control");issues++;}
                     }
                 }
                 Check(child,report,ref issues);

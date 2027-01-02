@@ -914,6 +914,43 @@ void OpenFolder(const fs::path& dir) {
 #endif
 }
 
+std::string DumpFileName(uint64_t key, const Source& s, bool dds) { return DumpName(key, s, dds ? "dds" : "png"); }
+
+bool Inflate(const uint8_t* data, size_t size, std::vector<uint8_t>& out) {
+  if (size < 2 || size > size_t(INT32_MAX)) return false;
+  int len = 0;
+  char* p = stbi_zlib_decode_malloc_guesssize_headerflag(reinterpret_cast<const char*>(data), int(size),
+                                                         int(std::min<size_t>(size * 4, 64u << 20)), &len, 1);
+  if (!p) return false;
+  out.assign(reinterpret_cast<uint8_t*>(p), reinterpret_cast<uint8_t*>(p) + len);
+  STBI_FREE(p);
+  return true;
+}
+
+bool WriteDumpFile(const fs::path& path, const Source& s, bool dds) {
+  Image img;
+  img.format = s.format;
+  img.width = s.width;
+  img.height = s.height;
+  const LevelShape ls = Shape(s.format, s.width, s.height);
+  Level lv{std::vector<uint8_t>(size_t(ls.pitch) * ls.rows), ls.pitch};
+  for (uint32_t r = 0; r < ls.rows; r++) std::memcpy(&lv.px[size_t(r) * ls.pitch], s.data + size_t(r) * s.pitch, ls.pitch);
+  img.levels.push_back(std::move(lv));
+  fs::path part = path;
+  part += ".part";
+  std::error_code ec;
+  if (!(dds ? WriteDds(part, img) : WritePng(part, img))) {
+    fs::remove(part, ec);
+    return false;
+  }
+  fs::rename(part, path, ec);
+  if (ec) {
+    fs::remove(part, ec);
+    return false;
+  }
+  return true;
+}
+
 Stats GetStats() {
   std::lock_guard l(g.lock);
   return g.stats;

@@ -12,6 +12,14 @@
 #                                                   (a folder holding default.xex)
 #   "./OutRun Online Arcade.sh" --update            install the latest release from GitHub (the
 #                                                   game's Check for Updates > Update), then start
+#   "./OutRun Online Arcade.sh" --add-courses [copy]
+#                                                   add the extra courses from your own copy: the
+#                                                   folder of OutRun 2006: Coast 2 Coast for PC, or an
+#                                                   original Xbox disc image of it or of OutRun 2 (from
+#                                                   <copy>, or pick one). In the game: Help & Options >
+#                                                   Extra Courses
+#   "./OutRun Online Arcade.sh" --remove-courses outrun2|scud-daytona|all
+#   "./OutRun Online Arcade.sh" --list-courses
 #   "./OutRun Online Arcade.sh" --prepare --game=<package or folder>
 #                                                   RecompLauncher (recomplauncher.json): import with
 #                                                   no window, "progress <0..1> <text>" lines, a wrong
@@ -44,7 +52,10 @@ say() {  # message box when a desktop is there, else the terminal
   if have_desktop && command -v kdialog >/dev/null 2>&1; then
     kdialog --title "$TITLE" "--$kind" "$(printf '%b' "$*")" 2>/dev/null && return
   elif have_desktop && command -v zenity >/dev/null 2>&1; then
-    zenity --title="$TITLE" "--$kind" --no-wrap --text="$(printf '%b' "$*")" 2>/dev/null && return
+    [ "$kind" = msgbox ] && kind=info  # (kdialog's name for it)
+    # (zenity reads the text as markup: a <, > or & in it, as in a folder's name, would leave the box empty)
+    zenity --title="$TITLE" "--$kind" --no-wrap \
+      --text="$(printf '%b' "$*" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g')" 2>/dev/null && return
   fi
   printf '%s: %b\n' "$TITLE" "$*" >&2
 }
@@ -185,7 +196,57 @@ run_update() {
   return 0
 }
 
-setup=0 package="" folder="" update=0
+# --add-courses without a copy: asks for the kind and for the folder or file; prints the chosen path.
+pick_courses() {
+  local ask="Optional. Add courses from your own copy of either game. PlayStation 2 and PSP versions aren't supported." kind=""
+  local pc="Coast 2 Coast, PC folder: 15 OutRun 2 courses, reverse courses and 21 songs"
+  local xbox="Coast 2 Coast, Xbox .iso: 15 OutRun 2 courses and reverse courses (its songs play on Windows only)"
+  local or2="OutRun 2, Xbox .iso: 4 Scud Race and 3 Daytona courses, 2 songs"
+  if have_desktop && command -v kdialog >/dev/null 2>&1; then
+    kind="$(kdialog --title "$TITLE" --geometry 850x260 --menu "$ask" folder "$pc" c2c-image "$xbox" or2-image "$or2" 2>/dev/null)"
+    case "$kind" in
+      folder) kdialog --title "Select the folder that has Stage and Scripts in it" --getexistingdirectory "$HOME" 2>/dev/null ;;
+      *-image) kdialog --title "Select your disc image" --getopenfilename "$HOME" "Disc images (*.iso *.ISO *.xiso)" 2>/dev/null ;;
+    esac
+  elif have_desktop && command -v zenity >/dev/null 2>&1; then
+    kind="$(zenity --list --title="$TITLE" --text="$ask" --column=kind --column=copy --hide-column=1 --print-column=1 \
+              --hide-header --width=760 --height=280 folder "$pc" c2c-image "$xbox" or2-image "$or2" 2>/dev/null)"
+    case "$kind" in
+      folder) zenity --title="Select the folder that has Stage and Scripts in it" --file-selection --directory 2>/dev/null ;;
+      *-image) zenity --title="Select your disc image" --file-selection 2>/dev/null ;;
+    esac
+  fi
+}
+
+# The course commands: the game program does the work itself (docs/LINUX-COURSES.md), with no game
+# window. In a terminal it writes there; started from the desktop there is a progress window (zenity),
+# and closing or cancelling that stops the work, which then changes nothing.
+run_courses() {
+  # (the list is for reading or for another program: never in a message box)
+  if [ -t 1 ] || ! have_desktop || [ "$1" = --list-courses ]; then "$GAME" "$@"; return; fi
+  local result pid code outcome
+  result="$(mktemp)" || return 1
+  "$GAME" "$@" --courses-progress > "$result" &
+  pid=$!
+  if command -v zenity >/dev/null 2>&1; then
+    while kill -0 "$pid" 2>/dev/null; do
+      grep '^progress ' "$result" | tail -n 1 | sed -E 's/^progress ([0-9]+) (.*)$/\1\n# \2/' || break  # (window closed)
+      sleep 0.3
+    done 2>/dev/null | zenity --progress --title="$TITLE" --text="..." --percentage=0 --auto-close --width=480 2>/dev/null ||
+      kill -TERM "$pid" 2>/dev/null
+  fi
+  wait "$pid"; code=$?
+  outcome="$(grep -E '^(done|error) ' "$result" | tail -n 1)"
+  rm -f "$result"
+  case "$outcome" in
+    done*) say msgbox "${outcome#done }" ;;
+    error*) say error "${outcome#error }" ;;
+    *) say error "This did not work (exit code $code)." ;;
+  esac
+  return "$code"
+}
+
+setup=0 package="" folder="" update=0 courses=() pick=0
 args=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -193,6 +254,10 @@ while [ $# -gt 0 ]; do
     --package) package="${2:-}"; shift ;;
     --assets) folder="${2:-}"; shift ;;
     --update) update=1 ;;
+    --add-courses)
+      if [ $# -gt 1 ] && [ "${2#--}" = "$2" ]; then courses=(--add-courses "$2"); shift; else pick=1; fi ;;
+    --remove-courses) courses=(--remove-courses "${2:-}"); shift ;;
+    --add-courses=*|--remove-courses=*|--list-courses) courses=("$1") ;;
     --prepare) LAUNCHER=prepare ;;
     --play) LAUNCHER=play ;;
     --game=*) package="${1#--game=}" ;;
@@ -286,6 +351,19 @@ if [ "${OUTRUN_SKIP_CPU_CHECK:-0}" != 1 ] && [ -r /proc/cpuinfo ] && grep -q '^f
     say error "This processor is too old for OutRun Online Arcade.\n\nProcessor: ${cpu:-unknown}\nMissing: $missing instructions.\n\nThe game needs an x86-64 processor with SSE4.2 and POPCNT (x86-64-v2): Intel Core i3/i5/i7 (2008 or later) or AMD FX, Ryzen or newer."
     exit 1
   fi
+fi
+
+if [ "$pick" = 1 ]; then
+  copy="$(pick_courses)"
+  if [ -z "$copy" ]; then
+    echo "$TITLE: no copy chosen. Name it: \"$HERE/OutRun Online Arcade.sh\" --add-courses <folder or disc image>" >&2
+    exit 3
+  fi
+  courses=(--add-courses "$copy")
+fi
+if [ "${#courses[@]}" -gt 0 ]; then
+  run_courses "${courses[@]}"
+  exit
 fi
 
 if [ "$update" = 1 ]; then

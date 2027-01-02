@@ -52,7 +52,7 @@ TOP = "OutRun Online Arcade"
 SCRIPT = "OutRun Online Arcade.sh"
 GAME = "resources/outrun"
 # The player's own files and folders in resources/: never replaced, whatever a download holds.
-KEEP_DIRS = ("assets", "userdata", "logs", "screenshots", "cache", "saves", "textures")
+KEEP_DIRS = ("assets", "userdata", "logs", "screenshots", "cache", "saves", "textures", "extra")
 KEEP_FILES = ("outrun.toml", "pc-settings.toml", "multiplayer-settings.toml", "wheel.toml", "input-bindings.toml",
               "import-manifest.json")
 NEW, OLD = ".update-new", ".update-old"

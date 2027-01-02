@@ -8,6 +8,7 @@
 // Windows' file cache (and already scanned) by the time the game wants them. It changes no game data and
 // reads each stage at most once a session. outrun_stage_preload = false turns it off.
 #include "stage_preload.h"
+#include "extra_courses.h"
 #include <rex/cvar.h>
 #include <rex/logging.h>
 
@@ -39,15 +40,9 @@ std::deque<std::string> g_queue;  // stage codes
 std::set<std::string> g_seen;
 bool g_started = false;
 
-std::filesystem::path AssetsDir() {
-  wchar_t exe[32768] = {};
-  GetModuleFileNameW(nullptr, exe, 32768);
-  return std::filesystem::path(exe).parent_path() / "assets";  // (portable_app.h: game_data_root)
-}
-
 void Preload(const std::string& code) {
   const auto start = std::chrono::steady_clock::now();
-  const std::filesystem::path dir = AssetsDir() / "Stage" / code;
+  const std::filesystem::path dir = outrun::extra::StageDir(code);  // (assets, or resources\extra)
   std::error_code ec;
   uint64_t bytes = 0;
   uint32_t files = 0;
@@ -93,9 +88,9 @@ void OnFile(const std::string& guest_path) {
   std::transform(p.begin(), p.end(), p.begin(), [](char c) { return char(std::toupper(static_cast<unsigned char>(c))); });
   const size_t at = p.find("OBJ_OBJ_");
   if (at == std::string::npos || p.find("_BUNKI", at) != at + 12) return;
-  const std::string code = p.substr(at + 8, 4);
+  const std::string code = p.substr(at + 8, 4) + (outrun::extra::RaceReverse() ? "_R" : "");
   std::lock_guard lock(g_mutex);
-  if (!g_seen.insert(code).second) return;
+  if (!g_seen.insert(code + outrun::extra::CourseSetName(outrun::extra::RaceCourseSet())).second) return;  // (a set can lend a code)
   g_queue.push_back(code);
   if (!g_started) {
     g_started = true;

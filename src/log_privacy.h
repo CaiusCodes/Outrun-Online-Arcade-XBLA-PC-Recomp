@@ -39,6 +39,7 @@ inline std::string Redact(std::string_view text, std::string_view profile, std::
   return out;
 }
 
-// Sets the log file's formatter to one that does this (ReXApp::OnPostInitLogging, before the first path is logged).
+// Sets the log file's formatter to one that does this, and gives the file to a thread of its own (log_writer.h).
+// ReXApp::OnPostInitLogging: before the first path is logged, and before other threads log.
 void Install();
 }  // namespace outrun::log_privacy

@@ -32,6 +32,15 @@ int main() {
   steam.Down(0x1B,false,6000);if(steam.Read(6000)!=X_INPUT_GAMEPAD_START)return 37; // unguarded: at once
   steam.Up(0x1B);
   if(sk::dropped.load()!=3)return 41;
+  // Issue #19: the last pad dropped out at 10000; a helper's Escape 1.5 s later is dropped, one 3 s later acts.
+  steam.Up(0x1B);steam.Read(9000);
+  sk::NoteAllPadsLost(10000);
+  if(!sk::AfterPadLoss(11500) || sk::AfterPadLoss(13000) || sk::AfterPadLoss(9999))return 42;
+  steam.Down(0x1B,false,11500,true);if(steam.Read(11600))return 43;steam.Up(0x1B);
+  steam.Down(0x1B,false,13100,true);if(steam.Read(13161)!=X_INPUT_GAMEPAD_START)return 44;steam.Up(0x1B);
+  if(sk::droppedAfterLoss.load()!=1 || sk::dropped.load()!=3)return 45;
+  sk::enabled=false;if(sk::Drop(11500,"Escape"))return 46;          // guard off: never dropped
+  sk::enabled=true;
   std::cout<<"PASS: Steam desktop keys sent with a pad press are dropped; real keys still act\n";
   return 0;
 }

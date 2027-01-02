@@ -26,7 +26,8 @@ using System.Windows.Forms;
 // the program files only: OutRun Online Arcade.exe, README.txt, licenses\ and
 // the program files in resources\. Player data is never written or deleted:
 // resources\assets, userdata, cache and logs, outrun.toml, pc-settings.toml,
-// multiplayer-settings.toml, wheel.toml, import-manifest.json, userdata-location.txt and
+// multiplayer-settings.toml, wheel.toml, import-manifest.json, userdata-location.txt, extra (the
+// courses Setup converts from the player's own copies of other games) and
 // the outrun.toml backups (a chosen save folder outside resources is never seen).
 // Then it starts the game again.
 //
@@ -63,7 +64,7 @@ namespace Outrun.Setup {
     internal static class Updates {
         internal const string NewSuffix=".update-new",OldSuffix=".update-old";
         internal const string LauncherName="OutRun Online Arcade.exe",ReleaseFolder="OutRun Online Arcade";
-        static readonly string[] ProtectedFolders={"assets","userdata","cache","logs","textures","screenshots",".update"};
+        static readonly string[] ProtectedFolders={"assets","userdata","cache","logs","textures","screenshots","extra",".update"};
         static readonly string[] ProtectedFiles={"outrun.toml","pc-settings.toml","multiplayer-settings.toml","wheel.toml","input-bindings.toml","import-manifest.json","userdata-location.txt",".import-journal.json",".import.lock",".update-journal.txt"};
         [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern bool MoveFileEx(string a,string b,uint flags);
 
@@ -388,7 +389,7 @@ namespace Outrun.Setup {
     // and Play.
     internal sealed class UpdateForm:Form {
         enum Stage{Waiting,Checking,Downloading,Verifying,Unpacking,Installing,Updated,UpToDate,Failed,Cancelled}
-        readonly PortableGame game;
+        readonly PortableGame game;readonly LauncherLook look=LauncherLook.Current;
         readonly Label title=new Label(),phase=new Label(),detail=new Label(),stats=new Label(),copy=new Label();
         readonly ImportProgress progress=new ImportProgress();
         readonly ArcadeButton left=new ArcadeButton(),play=new ArcadeButton();
@@ -400,19 +401,19 @@ namespace Outrun.Setup {
         internal UpdateForm(PortableGame game) {
             this.game=game;installed=Updates.InstalledVersion(game.Resources)??"unknown";
             SuspendLayout();Text="OutRun Online Arcade Update";AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
-            Font=new Font("Segoe UI",10);BackColor=CoastPalette.Paper;ForeColor=CoastPalette.Ink;
+            Font=new Font("Segoe UI",10);BackColor=look.Card;ForeColor=look.Ink;
             ClientSize=new Size(640,420);FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;StartPosition=FormStartPosition.CenterScreen;
             try{Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);}catch(ArgumentException){}
             Controls.Add(new CoastScene{Location=Point.Empty,Size=new Size(640,157)});
-            title.Location=new Point(28,174);title.Size=new Size(584,32);title.Font=new Font("Segoe UI",15,FontStyle.Bold);Controls.Add(title);
-            phase.Location=new Point(28,214);phase.Size=new Size(400,22);phase.Font=new Font("Segoe UI",9,FontStyle.Bold);Controls.Add(phase);
-            stats.Location=new Point(432,214);stats.Size=new Size(180,22);stats.Font=new Font("Segoe UI",9);stats.ForeColor=CoastPalette.Muted;stats.TextAlign=ContentAlignment.TopRight;Controls.Add(stats);
+            title.Location=new Point(28,170);title.Size=new Size(584,40);title.Font=look.Points(Face.Title,22);Controls.Add(title);
+            phase.Location=new Point(28,214);phase.Size=new Size(400,22);phase.Font=look.Points(Face.Value,13);Controls.Add(phase);
+            stats.Location=new Point(432,214);stats.Size=new Size(180,22);stats.Font=look.Points(Face.Text,13);stats.ForeColor=look.Soft;stats.TextAlign=ContentAlignment.TopRight;Controls.Add(stats);
             progress.Location=new Point(28,240);progress.Size=new Size(584,6);Controls.Add(progress);
-            detail.Location=new Point(28,256);detail.Size=new Size(584,58);detail.Font=new Font("Segoe UI",9);detail.ForeColor=CoastPalette.Muted;Controls.Add(detail);
-            var footer=new Panel{Location=new Point(0,330),Size=new Size(640,90),BackColor=CoastPalette.Ink};Controls.Add(footer);
-            copy.Text="This copy: version "+installed;copy.Location=new Point(28,34);copy.Size=new Size(260,24);copy.Font=new Font("Segoe UI",9);copy.ForeColor=Color.FromArgb(192,219,219);footer.Controls.Add(copy);
-            left.Text="Cancel";left.Bounds=new Rectangle(300,22,126,46);left.Font=new Font("Segoe UI",10,FontStyle.Bold);footer.Controls.Add(left);
-            play.Text="Play";play.Bounds=new Rectangle(446,18,166,54);play.Primary=true;play.Font=new Font("Segoe UI",16,FontStyle.Bold|FontStyle.Italic);footer.Controls.Add(play);
+            detail.Location=new Point(28,256);detail.Size=new Size(584,58);detail.Font=look.Points(Face.Text,13);detail.ForeColor=look.Soft;Controls.Add(detail);
+            var footer=new Panel{Location=new Point(0,330),Size=new Size(640,90),BackColor=look.Zone};Controls.Add(footer);
+            copy.Text="This copy: version "+installed;copy.Location=new Point(28,34);copy.Size=new Size(260,24);copy.Font=look.Points(Face.Text,13);copy.ForeColor=look.Faint;footer.Controls.Add(copy);
+            left.Text="Cancel";left.Bounds=new Rectangle(300,22,126,46);left.Look=look;left.Units=46;left.Outline=true;left.Px=16;left.BackColor=look.Zone;footer.Controls.Add(left);
+            play.Text="Play";play.Bounds=new Rectangle(446,18,166,54);play.Primary=true;play.Look=look;play.Units=54;play.Px=30;play.BackColor=look.Zone;footer.Controls.Add(play);
             left.Click+=(s,e)=>{if(stage<=Stage.Downloading){cancel.Cancel();left.Enabled=false;Show(stage);}else Close();};
             play.Click+=(s,e)=>StartGame();
             autoStart.Tick+=(s,e)=>{autoStart.Stop();StartGame();};
@@ -441,7 +442,7 @@ namespace Outrun.Setup {
             stage=s;string v=version.Length>0?"v"+version:"";
             bool cancelling=cancel.IsCancellationRequested&&s<=Stage.Downloading;
             progress.Indeterminate=s==Stage.Waiting||s==Stage.Checking;progress.Visible=s<=Stage.Installing;
-            stats.Text="";phase.ForeColor=CoastPalette.Teal;detail.ForeColor=CoastPalette.Muted;
+            stats.Text="";phase.ForeColor=look.Accent;detail.ForeColor=look.Soft;
             detail.Text="Only the program files change. Your saves, settings and game files are kept.";
             switch(s){
                 case Stage.Waiting:title.Text="Updating OutRun";phase.Text="WAITING FOR THE GAME TO CLOSE";break;
@@ -453,10 +454,10 @@ namespace Outrun.Setup {
                 case Stage.Verifying:title.Text="Updating to "+v;phase.Text="CHECKING THE DOWNLOAD";progress.Value=100;break;
                 case Stage.Unpacking:title.Text="Updating to "+v;phase.Text="UNPACKING";progress.Value=100;break;
                 case Stage.Installing:title.Text="Updating to "+v;phase.Text="INSTALLING";progress.Value=100;break;
-                case Stage.Updated:copy.Text="This copy: version "+(Updates.InstalledVersion(game.Resources)??version);title.Text="Updated to "+v;phase.Text="STARTING OUTRUN";phase.ForeColor=CoastPalette.Teal;detail.Text="The new version starts in a moment. Your saves and settings were kept.";break;
+                case Stage.Updated:copy.Text="This copy: version "+(Updates.InstalledVersion(game.Resources)??version);title.Text="Updated to "+v;phase.Text="STARTING OUTRUN";phase.ForeColor=look.Good;detail.Text="The new version starts in a moment. Your saves and settings were kept.";break;
                 case Stage.UpToDate:title.Text="OutRun is up to date";phase.Text="NO NEWER VERSION";detail.Text="You have the latest version (v"+installed+").";break;
-                case Stage.Failed:title.Text="The update did not complete";phase.Text="UPDATE FAILED";phase.ForeColor=CoastPalette.Red;detail.ForeColor=CoastPalette.Ink;detail.Text=error+" Details: resources\\logs\\update.log";break;
-                case Stage.Cancelled:title.Text="Update cancelled";phase.Text="NOTHING WAS CHANGED";phase.ForeColor=CoastPalette.Muted;break;
+                case Stage.Failed:title.Text="The update did not complete";phase.Text="UPDATE FAILED";detail.ForeColor=look.Ink;detail.Text=error+" Details: resources\\logs\\update.log";break;
+                case Stage.Cancelled:title.Text="Update cancelled";phase.Text="NOTHING WAS CHANGED";phase.ForeColor=look.Soft;break;
             }
             if(cancelling)phase.Text="CANCELLING";
             bool busy=s>=Stage.Verifying&&s<=Stage.Installing;

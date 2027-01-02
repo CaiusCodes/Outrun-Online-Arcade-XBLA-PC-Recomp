@@ -82,6 +82,18 @@ and send the whole `resources\logs` folder.
    `CRASH: unhandled exception <code> at <address>; last known: <where>`,
    flushes, and hands on to the previous filter.
 
+## Written by its own thread (2 January 2027)
+
+The SDK's logger wrote and flushed each line on the thread that logged it, the game's main thread included. While another program fills the
+drive's write queue (a large copy), Windows holds back every write of every program: in a test on 2 January two races stood still for 4 to 16 s
+at a time, all of it in the write of one log line. Since then src/log_writer.h takes the file sink's place in every category's logger
+(log_privacy.cpp): a line goes into a queue, a thread writes and flushes it. Nothing else about the log changes.
+
+- rex::FlushLogging still waits until everything is in the file, 2 s at most: the end of the game, F8, a crash, a lost GPU device.
+- A crash keeps its last lines: tried with a thread started at a bad address. A process ended from outside (Task Manager) can lose the last lines.
+- At most 20,000 lines wait; beyond that they are counted, and the log says how many are missing.
+- The log says "written by its own thread (7 categories)" at the start. Test: log_writer_slow_drive.
+
 ## Noise cuts
 
 | Before | Now |
@@ -126,7 +138,7 @@ LLLL, 3x game speed, countdown held) showed:
 
 | Stage | Column 0 (left) | 1 | 2 | 3 | 4 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | BEAC Palm Beach | | | | |
+| 1 | BEAC Sunny Beach | | | | |
 | 2 | SANF Bay Area | YOSE National Park | | | |
 | 3 | NIAG Water Falls | SEQU Big Forest | GRAN Canyon | | |
 | 4 | MACH Lost City | LASV Casino Town | ALAS (Alaska) | AMAZ Jungle | |

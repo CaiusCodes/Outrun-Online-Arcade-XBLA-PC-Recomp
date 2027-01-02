@@ -99,8 +99,26 @@ REX_HOOK_RAW(sub_82100058) {
   if (serial) lock.lock();
   if (g_submitting.fetch_add(1) > 0 && Log())
     REXLOG_WARN("File reader: two threads asking for a read at the same moment");
+  const uint32_t caller = uint32_t(ctx.lr), buffer = ctx.r3.u32, size = ctx.r4.u32;
   __imp__sub_82100058(ctx, base);
   g_submitting.fetch_sub(1);
+  // All 8 request slots taken (or no buffer): the game gets 0x80000000 and its read never happens (the sync
+  // reader sub_820FFC70 then returns as if done). Not seen so far; logged once per caller if it ever is.
+  // (C2C PC's loader has a list race that reports unstarted reads as done; this game's slots set busy before
+  // the read is posted and the waiter spins on it, so it has no such window.)
+  if (ctx.r3.u32 == 0x80000000u) {
+    static std::mutex refused_mutex;
+    static uint32_t refused[16] = {};
+    std::lock_guard<std::mutex> refused_lock(refused_mutex);
+    bool seen = false;
+    for (uint32_t& c : refused) {
+      if (c == caller) { seen = true; break; }
+      if (!c) { c = caller; break; }
+    }
+    if (!seen)
+      REXLOG_WARN("File reader: a read of {} bytes was refused (buffer {:08X}, all request slots busy or no "
+                  "buffer; caller {:08X}); the game goes on without it", size, buffer, caller);
+  }
 }
 
 // Stage streaming on slow PCs (GitHub issue #5, December 2026).

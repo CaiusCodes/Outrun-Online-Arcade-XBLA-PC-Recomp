@@ -1,4 +1,4 @@
-OutRun Online Arcade PC — 0.9.5
+OutRun Online Arcade PC — 0.9.6
 
 ReXGlue runtime and Xenos plugin: BSD 3-Clause; includes Xenia-derived code.
 See LICENSE-ReXGlue.txt. https://github.com/rexglue/rexglue-sdk
@@ -21,10 +21,27 @@ hold, Single Player confirm sound, crash report, XMA start latency idea): MIT;
 see LICENSE-darkuni-outrun-arcade-recomp.txt.
 https://github.com/darkuni/outrun-arcade-recomp
 libmspack LZX decompressor: LGPL 2.1; see LICENSE-libmspack-LGPL-2.1.txt.
+Source: https://github.com/kyz/libmspack (thirdparty/libmspack in the SDK).
+FFmpeg 4.4 (libavcodec and libavutil, in the ReXGlue runtime: rexruntime.dll, or
+librexruntime on Linux and macOS; decodes the game's XMA sound): Copyright (c)
+the FFmpeg developers, LGPL 2.1 or later; see LICENSE-FFmpeg-LGPL-2.1.txt.
+https://ffmpeg.org. Built without FFmpeg's optional GPL and non-free parts.
+Source: https://github.com/wmarti/FFmpeg, commit
+0604b464c7cb4ebc94940cf1f324a3b26b87717c (thirdparty/FFmpeg in the SDK), with one
+line added to libavcodec/wmaprodec.c in 2026: patches/ffmpeg-xmaframes-reset.patch in
+https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp. The runtime's
+other changes and the scripts that build it are there too (patches, tools), so you
+can change FFmpeg and build the runtime again.
+FFmpeg is based in part on the work of the Independent JPEG Group (jfdctfst.c,
+jfdctint_template.c and jrevdct.c in libavcodec, not changed by this project).
 Kenney Input Prompts 1.5A (controller and key icons, built into outrun.exe):
 by Kenney (www.kenney.nl), CC0 1.0; see LICENSE-Kenney-Input-Prompts.txt.
 https://kenney.nl/assets/input-prompts
-Source: https://github.com/kyz/libmspack (thirdparty/libmspack in the SDK).
+Launcher fonts (inside OutRun Online Arcade.exe, cut down to Latin letters and renamed):
+Kanit, Copyright 2020 The Kanit Project Authors, SIL Open Font License 1.1; see LICENSE-Kanit.txt.
+https://github.com/cadsondemak/kanit
+Exo 2, Copyright 2013 The Exo 2 Project Authors, SIL Open Font License 1.1; see LICENSE-Exo2.txt.
+https://github.com/googlefonts/Exo-2.0
 Recomp Achievements (rl-achievements 1.2.0, built into outrun.exe; passes
 achievements to RecompLauncher): Copyright (c) 2026 Ripalda, Recomp
 Achievements License 1.0; see LICENSE-RecompAchievements.txt.
@@ -42,8 +59,9 @@ ncnn: BSD 3-Clause; see LICENSE-ncnn.txt. https://github.com/Tencent/ncnn
 glslang (in ncnn, for its Vulkan shaders): see LICENSE-glslang.txt.
 4x-PBRify_UpscalerSPANV4 model by Kim2091: CC0 1.0; see LICENSE-PBRify.txt.
 https://github.com/Kim2091/PBRify_Remix
-stb_dxt, stb_image, stb_image_write (texture compression and PNG files): public
-domain or MIT; see LICENSE-stb.txt. https://github.com/nothings/stb
+stb_dxt, stb_image, stb_image_write (texture compression and PNG files) and
+stb_vorbis (OGG music from the player's own files): public domain or MIT; see
+LICENSE-stb.txt. https://github.com/nothings/stb
 Microsoft .NET Framework 4.8 and Windows shortcut services are supplied by
 Windows and are not included in this package.
 

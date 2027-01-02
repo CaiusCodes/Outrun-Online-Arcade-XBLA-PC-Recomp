@@ -5,6 +5,15 @@
 #include <cstdlib>
 #include "keyboard_input.h"
 
+// What the wrapper reads from keyboard_context.cpp and native_gpu.cpp in the game: no script, no steps.
+REXCVAR_DEFINE_BOOL(outrun_test_script_steps, false, "OutRun/Diagnostics", "");
+REXCVAR_DEFINE_STRING(outrun_test_script, "", "OutRun/Diagnostics", "");
+REXCVAR_DEFINE_STRING(outrun_test_input_file, "", "OutRun/Diagnostics", "");
+REXCVAR_DEFINE_STRING(outrun_test_route, "", "OutRun/Diagnostics", "");
+std::atomic<uint64_t> g_game_steps{0};
+std::atomic<int> g_test_checkpoints{-1};
+std::atomic<double> g_test_stage_seconds{0.0};
+
 REXCVAR_DECLARE(bool, mnk_mode);
 REXCVAR_DECLARE(std::string, keybind_right_trigger);
 REXCVAR_DECLARE(std::string, keybind_left_trigger);

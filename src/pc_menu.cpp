@@ -2,18 +2,28 @@
 #include "pc_menu.h"
 #include "frontend_patch.h"
 #include "pc_menu_patch.h"
+#include "extra_courses.h"
+#include "extra_menu.h"
+#include "extra_menu_texts.h"
+#include "extra_music.h"
+#include "extra_music_menu.h"
 #include "pc_settings_store.h"
 #include "graphics_api.h"
 #include "multiplayer_menu_patch.h"
 #include "menu_pointer.h"
 #include "restart_prompt.h"
 #include "update_prompt.h"
+#if OUTRUN_COURSES_SCREEN
+#include "courses_prompt.h"
+#endif
 #include "bindings_prompt.h"
 #include "userdata_location.h"
 #include "player_log.h"
 #include "ultrawide.h"
 #include "pad_icons.h"
 #include "texture_packs.h"
+#include "texture_dump_all.h"
+#include "texture_dump_texts.h"
 #include "test_script.h"
 #include <rex/cvar.h>
 #include <rex/hook.h>
@@ -28,7 +38,10 @@
 #include <rex/ui/windowed_app_context.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cstdlib>
 #include <cstring>
+#include <map>
 #include <mutex>
 
 REXCVAR_DEFINE_BOOL(pc_settings_prototype, false, "OutRun",
@@ -69,6 +82,19 @@ constexpr Text kFrontendTexts[] = {
     {0xD5BAC512,"Exit OutRun Online Arcade?"},
 };
 std::array<uint32_t,std::size(kFrontendTexts)> frontendTextAddresses{};
+// Main menu entries of the extra course sets (extra_menu.h): text id and guest address, two per entry shown.
+std::vector<std::pair<uint32_t,uint32_t>> courseSetTexts;
+// Normal or Reverse (extra_menu.h): its texts likewise, empty without the screen; whether the mode just chosen asks for it.
+std::vector<std::pair<uint32_t,uint32_t>> directionTexts;
+bool askDirection = false;
+std::atomic<uint32_t> mirrored{0};  // the picture extra_menu.h kMirroredPicture stands for
+// Some of the course sets have their reverse stages.
+bool AnyReverse() {
+  using outrun::extra::CourseSet;
+  return outrun::extra::ReverseAvailable(CourseSet::kOriginal) || outrun::extra::ReverseAvailable(CourseSet::kOutRun2);
+}
+static_assert(int(outrun::extra::CourseSet::kOutRun2)==1 && int(outrun::extra::CourseSet::kScudRace)==2 &&
+              int(outrun::extra::CourseSet::kDaytona)==3, "extra_menu.h numbers the sets the same way");
 uint32_t keyboardStartText=0;
 // The title's PRESS START for keyboard prompts with a controller plugged in (Enter is START), and for
 // PlayStation and Nintendo icons (pad_icons.h).
@@ -87,15 +113,18 @@ std::filesystem::path frontendUserData;
 std::array<uint32_t, std::size(kTexts)> textAddresses{};
 std::array<uint32_t, kMaxPacks> packTextAddresses{};  // the Texture pack row's folder names
 std::filesystem::path texturesRoot;                     // textures\ beside the game
-unsigned lastOpen[2] = {0, 0};                          // the Open rows' last values (pack, dumps)
+unsigned lastOpen[3] = {0, 0, 0};                       // the action rows' last values (pack, dumps, dump all)
+size_t ActionSlot(size_t index) { return index == kOpenPackRow ? 0 : index == kOpenDumpsRow ? 1 : 2; }
+void StartDumpAll();
 // Textures card: an Open row opens its folder each time its value changes in the popup (it is never saved;
 // the popup reads 0 for it each time it opens, which sets lastOpen back). Accept and Cancel set every row with
 // the commit flag, which the Open rows ignore, so neither opens a folder.
 void OpenTexturesFolder(size_t index, unsigned value) {
   const bool dumps = index == kOpenDumpsRow;
-  unsigned& last = lastOpen[dumps];
+  unsigned& last = lastOpen[ActionSlot(index)];
   if (value == last) return;
   last = value;
+  if (index == kDumpAllRow) return StartDumpAll();  // (Dump all textures: starts, or cancels the one running)
   auto dir = texturesRoot / (dumps ? "dumps" : "replacement");
   const unsigned pack = session.Read(kTexturePackRow);
   const auto& packs = TexturePacks();
@@ -106,7 +135,7 @@ void OpenTexturesFolder(size_t index, unsigned value) {
   REXLOG_INFO("PC menu: Open {} folder {}{}", dumps ? "dumps" : "pack", dir.string(), test ? " (test run: not opened)" : "");
   if (!test) outrun::texture_packs::OpenFolder(dir);
 }
-bool IsOpenRow(size_t index) { return index == kOpenPackRow || index == kOpenDumpsRow; }
+bool IsOpenRow(size_t index) { return index == kOpenPackRow || index == kOpenDumpsRow || index == kDumpAllRow; }
 // Original localized IDs shared by menu tabs, headings and match-type labels.
 // Keep these separate from the port-owned PC Settings IDs.
 constexpr Text kLanTexts[] = {
@@ -119,6 +148,133 @@ constexpr Text kLanTexts[] = {
     {0xC13E7C11, "Play OutRun via LAN or\nvirtual LAN networks."},
 };
 std::array<uint32_t, std::size(kLanTexts)> lanTextAddresses{};
+// The game's language (1 English): user_language, which the game reads at boot too. Ids other than its five are English in the
+// game as well (extra_menu_lang.h does the same).
+uint32_t GameLanguage() {
+  static const auto language = uint32_t(std::atoi(rex::cvar::GetFlagByName("user_language").c_str()));
+  return language;
+}
+// Help & Options > Textures > Dump all textures (texture_dump_all.h): a change of the row's value starts a dump, or cancels
+// the one running, in the Dump format the row above shows now. Its progress is in texture_dump_panel.h only: rewriting the
+// row's text while the menu shows it cost 80-110 ms frames twice in ten seconds (the menu lays the text out again).
+void StartDumpAll() {
+  const bool dds = rex::cvar::GetFlagByName("outrun_texture_dump_format") == "1";
+  const bool started = outrun::texture_dump_all::Toggle(texturesRoot.parent_path(), dds);
+  REXLOG_INFO("PC menu: Dump all textures {}", started ? (dds ? "started (DDS)" : "started (PNG)") : "cancelled");
+}
+// A copy of `text` the game can read. Throws without memory for it.
+uint32_t GuestText(std::string_view text) {
+  auto* memory = frontendRuntime->memory();
+  const auto address = memory->SystemHeapAlloc(uint32_t(text.size()+1));
+  if (!address) throw std::runtime_error("text allocation failed");
+  std::memcpy(memory->virtual_membase()+address, text.data(), text.size());
+  memory->virtual_membase()[address+text.size()] = 0;
+  return address;
+}
+// The main menu with an entry for each extra course set the player has added; without one, or if anything
+// goes wrong, the menu as it was given. (Called once, when the game loads its menu scripts.)
+std::vector<uint8_t> WithCourseSets(std::vector<uint8_t> script) {
+  namespace menu = outrun::extra_menu;
+  std::vector<int> sets;
+  for (const auto& entry : menu::kEntries)
+    if (outrun::extra::CourseSetAvailable(outrun::extra::CourseSet(entry.set))) sets.push_back(entry.set);
+  if (sets.empty() && !AnyReverse()) return script;
+  try {
+    auto with = menu::AddCourseSets(script, sets, true);
+    std::string names;
+    std::vector<std::pair<uint32_t, uint32_t>> texts;
+    for (const auto& entry : menu::kEntries) {
+      if (std::find(sets.begin(), sets.end(), entry.set) == sets.end()) continue;
+      texts.emplace_back(entry.text, GuestText(entry.name));
+      texts.emplace_back(entry.description, GuestText(entry.about.In(GameLanguage())));
+      names += (names.empty() ? "" : ", ") + std::string(entry.name);
+    }
+    courseSetTexts = std::move(texts);
+    if (!sets.empty()) REXLOG_INFO("Main menu: course set entries after Single Player: {}", names);
+    return with;
+  } catch (const std::exception& e) {
+    REXLOG_ERROR("Main menu: no course set entries: {}", e.what());
+    return script;
+  }
+}
+// The game's text `own` (a guest address) as the menus show it now: on the screens after the main menu, the chosen set's
+// name in the header, and that the race is in reverse; under Single Player, that it is the original courses
+// (extra_menu_texts.h). Else `own` itself.
+uint32_t WithChosenSet(uint8_t* base, uint32_t id, uint32_t own) {
+  namespace menu = outrun::extra_menu;
+  using outrun::extra::CourseSet;
+  if (!own || !menu::HasAddition(id)) return own;
+  std::lock_guard lock(mutex);
+  const bool reversed = outrun::extra::GetReverse();
+  if (courseSetTexts.empty() && !reversed) return own;  // (no added courses in the menu)
+  const auto set = outrun::extra::GetCourseSet();
+  std::string_view name;
+  for (const auto& entry : menu::kEntries) if (entry.set == int(set)) name = entry.name;
+  const auto text = menu::WithCourseSet(id, reinterpret_cast<const char*>(base+own), name, set == CourseSet::kOutRun2,
+                                        GameLanguage(), reversed);
+  if (!text) return own;
+  static std::map<std::string, uint32_t> made;  // (one copy each for the game to read; a few dozen at most)
+  auto& address = made[*text];
+  if (!address) {
+    address = frontendRuntime->memory()->SystemHeapAlloc(uint32_t(text->size()+1));
+    if (!address) return own;
+    std::memcpy(base+address, text->c_str(), text->size()+1);
+  }
+  return address;
+}
+// The script `hash` of a loaded package, changed by `change`, which gets its bytes (false: another version, or changed before).
+bool ChangeScript(uint8_t* base, uint32_t package, uint32_t hash, size_t size, auto change) {
+  for (uint32_t i = 0, count = std::min(REX_LOAD_U32(package+12), 256u); i < count; ++i) {
+    const uint32_t row = package+0x28+i*32+28;
+    if (REX_LOAD_U32(row-12) != hash) continue;
+    const uint32_t script = row+REX_LOAD_U32(row);
+    if (REX_LOAD_U32(script+8) != size) return false;
+    static std::map<uint32_t, uint32_t> made;  // (one copy for each script)
+    auto& address = made[hash];
+    if (!address) {
+      const std::vector<uint8_t> changed = change(std::span<const uint8_t>(base+script, size));
+      const auto copy = frontendRuntime->memory()->SystemHeapAlloc(uint32_t(changed.size()));
+      if (!copy) throw std::runtime_error("no memory for the script");
+      std::memcpy(base+copy, changed.data(), changed.size());
+      address = copy;
+    }
+    REX_STORE_U32(row, address-row);
+    return true;
+  }
+  return false;
+}
+// The screens between the main menu and the race (extra_menu.h): the mode select shows OutRun Mode alone for Scud Race and
+// Daytona once the player has added one of them, and asks for the direction once the reverse stages are there.
+void ChangeRaceScreens(uint8_t* base, uint32_t package) {
+  namespace menu = outrun::extra_menu;
+  using outrun::extra::CourseSet;
+  if (!frontendRuntime || std::memcmp(base+package, "smospkg2", 8) != 0 || REX_LOAD_U32(package+8) != 0x20) return;
+  const bool limit = outrun::extra::CourseSetAvailable(CourseSet::kScudRace) | outrun::extra::CourseSetAvailable(CourseSet::kDaytona);
+  bool direction = false;
+  if (AnyReverse()) {
+    try {
+      direction = ChangeScript(base, package, menu::kCarSettingHash, menu::kCarSettingSize, menu::AddDirection);
+      std::lock_guard lock(mutex);
+      if (direction && directionTexts.empty()) {
+        std::vector<std::pair<uint32_t, uint32_t>> texts;
+        for (const auto& [id, text] : menu::kDirectionTexts) texts.emplace_back(id, GuestText(text.In(GameLanguage())));
+        directionTexts = std::move(texts);
+      }
+    } catch (const std::exception& e) {
+      direction = false;
+      REXLOG_ERROR("Mode select: no Reverse: {}", e.what());
+    }
+  }
+  if (!limit && !direction) return;
+  try {
+    if (ChangeScript(base, package, menu::kModeSelectHash, menu::kModeSelectSize,
+                     [&](std::span<const uint8_t> script) { return menu::ChangeModeSelect(script, limit, direction); }))
+      REXLOG_INFO("Mode select:{}{}", limit ? " OutRun Mode alone for Scud Race and Daytona" : "",
+                  !direction ? "" : limit ? "; Normal or Reverse after it" : " Normal or Reverse after it");
+  } catch (const std::exception& e) {
+    REXLOG_ERROR("Mode select: {}", e.what());
+  }
+}
 bool installed = false;
 // The Classic renderer (gpu_native = false at launch) draws at 1x-3x only: Render Scale 25/50/75 % (outrun_render_percent)
 // is the native renderer's. Its three positions then read "1x" and act as 1x; a saved below-1x value is kept for
@@ -168,6 +324,9 @@ void Preview(size_t index, uint32_t value) {
     return;
   } else if (index == 22) {  // Car Shadows: read at each draw and shadow map (vehicle_detail.cpp, native_gpu.cpp)
     rex::cvar::SetFlagByName("outrun_car_shadows", std::to_string(std::min(value, 2u)));
+    return;
+  } else if (index == kSunHighlightsRow) {  // Sun Highlights: read by the renderer (native_gpu.cpp)
+    rex::cvar::SetFlagByName("outrun_sun_highlights", value ? "1" : "0");
     return;
   } else if (index >= 23 && index < kAiTexturesRow) {
     return;  // (rows not used here)
@@ -255,9 +414,9 @@ void Preview(size_t index, uint32_t value) {
 }
 }
 // The committed PC settings, for the player log's startup header.
-std::array<unsigned, 30> CurrentSettings() {
+SettingsValues CurrentSettings() {
   std::lock_guard lock(mutex);
-  std::array<unsigned, 30> v{};
+  SettingsValues v{};
   for (size_t i = 0; i < v.size(); ++i) v[i] = session.Read(i);
   return v;
 }
@@ -453,6 +612,8 @@ void InitializePrototype(rex::Runtime* value, rex::ui::Window* target) {
   initial[20] = unsigned(std::clamp(std::atoi(rex::cvar::GetFlagByName("outrun_vehicle_detail").c_str()), 0, 2));
   initial[21] = rex::cvar::GetFlagByName("outrun_bloom") != "false";
   initial[22] = unsigned(std::clamp(std::atoi(rex::cvar::GetFlagByName("outrun_car_shadows").c_str()), 0, 2));
+  initial[kSunHighlightsRow] =
+      unsigned(std::clamp(std::atoi(rex::cvar::GetFlagByName("outrun_sun_highlights").c_str()), 0, 1));
   {  // Textures card (the cvars as pc-settings.toml or outrun.toml set them)
     const int ai = std::atoi(rex::cvar::GetFlagByName("outrun_ai_textures").c_str());
     initial[kAiTexturesRow] = ai >= 4 ? 2 : ai >= 2 ? 1 : 0;
@@ -487,6 +648,11 @@ void InitializePrototype(rex::Runtime* value, rex::ui::Window* target) {
     if (classicRenderer && (kTexts[i].id == kAspect1610 || kTexts[i].id == kAspect219 || kTexts[i].id == kAspect329))
       text = "16:9";
     if (kTexts[i].id == kUpdateDescription) text += "\nThis copy: version " OUTRUN_VERSION_TEXT;
+    // Dump all textures' texts: in the game's language (texture_dump_texts.h).
+    namespace dump_texts = outrun::texture_dump_texts;
+    if (kTexts[i].id == kWhilePlayingText) text = dump_texts::kWhilePlaying.In(GameLanguage());
+    if (kTexts[i].id == kDumpAllLabel) text = dump_texts::kDumpAll.In(GameLanguage());
+    if (kTexts[i].id == kDumpAllStart) text = dump_texts::kStart.In(GameLanguage());
     // Window Resolution rows: the window has the game frame's aspect (ultrawide.cpp).
     if (kTexts[i].id >= kWindowSizeTexts && kTexts[i].id < kWindowSizeTexts + 4 && outrun::ultrawide::FrameWidth()) {
       constexpr unsigned heights[] = {720, 1080, 1440, 2160};
@@ -517,6 +683,9 @@ void ShutdownPrototype() {
   keyboardStartText=0;enterStartText=optionsStartText=plusStartText=0;
   leaderboardInstalled = false; frontendTextAddresses.fill(0);
   packTextAddresses.fill(0);
+  courseSetTexts.clear();
+  directionTexts.clear();
+  askDirection = false;
   pauseInstalled = false;
   mainMenuInstalled = false;
   multiplayerRuntime = nullptr; multiplayerInstalled = false;
@@ -546,7 +715,7 @@ REX_HOOK_RAW(sub_821DC338) {
         try {
           if(REX_LOAD_U32(scriptAddress+8)!=expectedSize)
             throw std::runtime_error("Unrecognized frontend script size");
-          const auto script=mainMenu ? outrun::frontend::BuildMainMenuScript({base+scriptAddress,expectedSize}) : pause ? outrun::frontend::BuildPauseScript({base+scriptAddress,expectedSize}) : leaderboard ? outrun::frontend::BuildLeaderboardScript({base+scriptAddress,expectedSize}) :
+          const auto script=mainMenu ? WithCourseSets(outrun::frontend::BuildMainMenuScript({base+scriptAddress,expectedSize})) : pause ? outrun::frontend::BuildPauseScript({base+scriptAddress,expectedSize}) : leaderboard ? outrun::frontend::BuildLeaderboardScript({base+scriptAddress,expectedSize}) :
               outrun::frontend::BuildAutoloadScript({base+scriptAddress,expectedSize},
                   outrun::frontend::CanCreateFirstGameData(frontendUserData));
           const auto replacement=frontendRuntime->memory()->SystemHeapAlloc(uint32_t(script.size()));
@@ -630,6 +799,8 @@ REX_HOOK_RAW(sub_821DC338) {
     }
   }
   const auto package=ctx.r3.u32;
+  ChangeRaceScreens(base, package);
+  outrun::extra_music::InstallMusicSelect(base, package);  // (rows for the player's own tracks)
   if(std::memcmp(base+package,"smospkg2",8)==0 && REX_LOAD_U32(package+12)==27) {
     for(uint32_t i=0;i<27;++i){const auto row=package+0x28+i*32;outrun::pointer::RegisterScript(row+28+REX_LOAD_U32(row+28),REX_LOAD_U32(row+16));}
   }
@@ -638,6 +809,9 @@ REX_HOOK_RAW(sub_821DC338) {
 
 REX_HOOK_RAW(sub_8226E8D0) {
   using namespace outrun::pc_menu;
+  const uint32_t textId = ctx.r4.u32;
+  if (const auto text = outrun::extra_music::MenuText(ctx.r4.u32)) { ctx.r3.u64 = text; return; }
+  uint32_t direction = 0;
   {
     std::lock_guard lock(mutex);
     if(ctx.r4.u32==0xE9F4569D && keyboardStartText) {
@@ -655,6 +829,10 @@ REX_HOOK_RAW(sub_8226E8D0) {
         ctx.r3.u64=frontendTextAddresses[i]; return;
       }
     }
+    for (const auto& [id, address] : courseSetTexts) {
+      if (ctx.r4.u32 == id) { ctx.r3.u64 = address; return; }
+    }
+    for (const auto& [id, address] : directionTexts) if (textId == id) direction = address;
     for (size_t i = 0; i < std::size(kLanTexts); ++i) {
       if (lanTextAddresses[i] && ctx.r4.u32 == kLanTexts[i].id) {
         ctx.r3.u64 = lanTextAddresses[i];
@@ -672,7 +850,35 @@ REX_HOOK_RAW(sub_8226E8D0) {
       }
     }
   }
-  __imp__sub_8226E8D0(ctx, base);
+  if (direction) ctx.r3.u64 = direction;  // (its header gets the set's name too)
+  else __imp__sub_8226E8D0(ctx, base);
+  ctx.r3.u64 = WithChosenSet(base, textId, ctx.r3.u32);
+}
+
+// sub_820F6BD8(pictures, id): the menus' picture `id`, 0 if it isn't in this set. 52 bytes: the id, its place on the page as four
+// corners (left top, right top, right bottom, left bottom; x and y each), its size, page and texture. kMirroredPicture is a
+// picture of the game's with left and right exchanged.
+REX_HOOK_RAW(sub_820F6BD8) {
+  using namespace outrun::pc_menu;
+  if (const uint32_t picture = ctx.r4.u32; const uint32_t instead = outrun::extra_music::TitleInstead(picture)) {  // (the radio's display)
+    ctx.r4.u64 = instead;
+    __imp__sub_820F6BD8(ctx, base);
+    ctx.r3.u64 = outrun::extra_music::TitlePicture(base, picture, ctx.r3.u32);
+    return;
+  }
+  if (ctx.r4.u32 != outrun::extra_menu::kMirroredPicture) return __imp__sub_820F6BD8(ctx, base);
+  ctx.r4.u64 = mirrored.load();
+  __imp__sub_820F6BD8(ctx, base);
+  constexpr uint32_t kSize = 52;
+  const uint32_t own = ctx.r3.u32;
+  static const uint32_t copy = frontendRuntime ? frontendRuntime->memory()->SystemHeapAlloc(kSize) : 0;
+  if (!own || !copy) return;
+  std::memcpy(base+copy, base+own, kSize);
+  for (const auto& [left, right] : {std::pair{4, 12}, std::pair{28, 20}}) {
+    REX_STORE_U32(copy+left, REX_LOAD_U32(own+right));
+    REX_STORE_U32(copy+right, REX_LOAD_U32(own+left));
+  }
+  ctx.r3.u64 = copy;
 }
 
 REX_HOOK_RAW(sub_82192DA0) {
@@ -680,19 +886,48 @@ REX_HOOK_RAW(sub_82192DA0) {
   {
     std::lock_guard lock(mutex);
     const auto call = ctx.r4.u32;
-    if (installed && REX_LOAD_U32(call+16) == 1) {
+    if (REX_LOAD_U32(call+16) == 1) {
       const auto id = REX_LOAD_U32(REX_LOAD_U32(call+12));
-      if (id == kButtonPromptsSetting || id == kControllerIconsSetting) {  // (no popup has these rows now: Button Mapping)
+      if (id == outrun::extra_menu::kOneModeSetting) {  // (the mode select, extra_menu.cpp ChangeModeSelect)
+        using outrun::extra::CourseSet;
+        const auto set = outrun::extra::GetCourseSet();
+        REX_STORE_U32(call+20, set == CourseSet::kScudRace || set == CourseSet::kDaytona);
+        REX_STORE_U32(call+24, 2); // VM integer type.
+        return;
+      }
+      if (id == outrun::extra_music::kMusicListSetting) {  // (the music select, extra_music_menu.cpp)
+        REX_STORE_U32(call+20, outrun::extra_music::MusicList());
+        REX_STORE_U32(call+24, 2); // VM integer type.
+        return;
+      }
+      if (id == outrun::extra_menu::kAskDirectionSetting) {  // (extra_menu.cpp ChangeModeSelect, AddDirection)
+        REX_STORE_U32(call+20, askDirection);
+        REX_STORE_U32(call+24, 2); // VM integer type.
+        return;
+      }
+      if (id == outrun::extra_menu::kFirstCardSetting) {  // (the main menu, extra_menu.cpp AddCourseSets)
+        uint32_t card = 0, shown = 0;
+        for (const auto& entry : outrun::extra_menu::kEntries) {
+          const auto set = outrun::extra::CourseSet(entry.set);
+          if (!outrun::extra::CourseSetAvailable(set)) continue;
+          ++shown;
+          if (set == outrun::extra::GetCourseSet()) card = shown;
+        }
+        REX_STORE_U32(call+20, card);
+        REX_STORE_U32(call+24, 2); // VM integer type.
+        return;
+      }
+      if (installed && (id == kButtonPromptsSetting || id == kControllerIconsSetting)) {  // (no popup has these rows now: Button Mapping)
         REX_STORE_U32(call+20, id == kButtonPromptsSetting ? promptsCommitted.prompts : promptsCommitted.icons);
         REX_STORE_U32(call+24, 2); // VM integer type.
         return;
       }
-      if (id >= kFirstSetting && id < kFirstSetting+SettingsValues{}.size()) {
+      if (installed && id >= kFirstSetting && id < kFirstSetting+SettingsValues{}.size()) {
         const auto index = id-kFirstSetting;
         auto stored = session.Read(index);
         if (index == 1 && classicRenderer && BelowOneX(stored)) stored = 0;  // (Classic: shown as 1x)
         const auto value = index == 1 ? RenderScaleChoice(stored) : stored;
-        if (IsOpenRow(index)) lastOpen[index == kOpenDumpsRow] = value;
+        if (IsOpenRow(index)) lastOpen[ActionSlot(index)] = value;
         REX_STORE_U32(call+20, value);
         REX_STORE_U32(call+24, 2); // VM integer type.
         REXLOG_DEBUG("PC menu: read {} = {}", id, value);
@@ -706,6 +941,37 @@ REX_HOOK_RAW(sub_82192DA0) {
 REX_HOOK_RAW(sub_82193418) {
   using namespace outrun::pc_menu;
   {
+    // The main menu's choice of course set (extra_menu.h): sent with every entry when extra ones are shown,
+    // before the car select. For this session only (extra_courses.h).
+    const auto call = ctx.r4.u32, args = REX_LOAD_U32(call+12);
+    if (REX_LOAD_U32(call+16) == 3 && REX_LOAD_U32(args) == outrun::extra_menu::kCourseSetSetting) {
+      const auto set = outrun::extra::CourseSet(std::min(REX_LOAD_U32(args+4), 3u));
+      if (outrun::extra::GetCourseSet() != set) outrun::extra::SetCourseSet(set);
+      outrun::extra::SetReverse(false);
+      REXLOG_INFO("Main menu: course set {}", int(set));
+      return;
+    }
+    // A mode was chosen: whether its direction is asked. And the direction (extra_menu.h); only the Reverse card sends 1.
+    if (REX_LOAD_U32(call+16) == 3 && REX_LOAD_U32(args) == outrun::extra_menu::kAskDirectionSetting) {
+      std::lock_guard lock(mutex);
+      askDirection = outrun::extra::ReverseAvailable(outrun::extra::GetCourseSet()) &&
+                     outrun::extra_menu::ModeHasReverse(REX_LOAD_U32(args+4));
+      outrun::player_log::OnDirectionAsked(askDirection);
+      outrun::extra::SetReverse(false);
+      return;
+    }
+    if (REX_LOAD_U32(call+16) == 3 && REX_LOAD_U32(args) == outrun::extra_menu::kDirectionSetting) {
+      const bool reverse = REX_LOAD_U32(args+4) == 1;
+      outrun::extra::SetReverse(reverse);
+      REXLOG_INFO("Direction: {}", reverse ? "Reverse" : "Normal");
+      return;
+    }
+    if (REX_LOAD_U32(call+16) == 3 && REX_LOAD_U32(args) == outrun::extra_menu::kMirrorSetting) {
+      mirrored = REX_LOAD_U32(args+4);
+      return;
+    }
+  }
+  {
     std::lock_guard lock(mutex);
     const auto call = ctx.r4.u32;
     if (installed && REX_LOAD_U32(call+16) == 3) {
@@ -715,8 +981,12 @@ REX_HOOK_RAW(sub_82193418) {
         outrun::update_prompt::Show();
         return;
       }
-      if (id == kSetupSetting) {  // the Setup card
+      if (id == kSetupSetting) {  // the Setup card; Linux and macOS: Extra Courses
+#if OUTRUN_COURSES_SCREEN
+        outrun::courses_prompt::Show();
+#else
         outrun::update_prompt::ShowSetup();
+#endif
         return;
       }
       if (id == kBindingsSetting) {  // the Button Mapping card
@@ -735,10 +1005,12 @@ REX_HOOK_RAW(sub_82193418) {
       }
       if (id >= kFirstSetting && id < kFirstSetting+SettingsValues{}.size()) {
         const auto index = id-kFirstSetting;
-        // (18-21: Smooth Foliage, Smooth Picture, Vehicle Detail, Bloom; 22: Car Shadows; 23: kept free, 0; 24-29: the Textures card)
+        // (18-21: Smooth Foliage, Smooth Picture, Vehicle Detail, Bloom; 22: Car Shadows; 23: kept free, 0; 24-29: the Textures card;
+        // 30-34: kept free, 0; 35: Sun Highlights)
         const uint32_t limits[] = {1, kRenderScaleValues-1, 1, 3, 2, 5, 1, 1, 4, 3, 2, 2, 2, 3, kFrameRateRows-1, 1, 2, 1,
-                                   1, 2, 2, 1, 2, 0,
-                                   2, uint32_t(1+TexturePacks().size()), 1, 1, 1, 1};
+                                   1, 2, 2, 1, 2, 1,
+                                   2, uint32_t(1+TexturePacks().size()), 1, 1, 1, 1,
+                                   0, 0, 0, 0, 0, 1};
         static_assert(std::size(limits) == std::tuple_size_v<SettingsValues>, "each row needs its highest value here");
         auto value = std::min(REX_LOAD_U32(args+4), limits[index]);
         if (index == 1) value = RenderScaleChoice(value);

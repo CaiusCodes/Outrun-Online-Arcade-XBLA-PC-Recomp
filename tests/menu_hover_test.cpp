@@ -57,6 +57,8 @@ int main(){try{
  Push({650,410,false});Check(poll()==0x100,"modal click confirms hovered Yes");
  Clear();RegisterScript(script,0xBF7B11E0);REX_STORE_U32(values+8,0);Move(780,315);
  Check(poll()==8,"transmission hover selects MT");REX_STORE_U32(values+8,1);Check(poll()==0,"transmission hover does not accept");
+ Clear();RegisterScript(script,0xE6BC369C);REX_STORE_U32(values+8,0);Move(781,315);
+ Check(poll()==8,"car setting and direction hover selects the right card");REX_STORE_U32(values+8,1);Check(poll()==0,"car setting and direction hover does not accept");
  VirtualFree(base,0,MEM_RELEASE);
  std::cout<<"PASS: hover selects cards/settings/Pause/modal/AT-MT without activating; physical input, wheel, blank space and stale-motion cancellation\n";
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

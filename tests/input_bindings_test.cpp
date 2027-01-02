@@ -138,6 +138,26 @@ int main() {
     uint32_t seen = 0;
     for (uint32_t p = 0; p < 4; ++p) seen |= 1u << PadSlot(mask, p);
     CHECK(seen == 0xF);
+    for (int lead = -1; lead < 4; ++lead) {  // also with the title's Start pad as player 1
+      uint32_t led = 0;
+      for (uint32_t p = 0; p < 4; ++p) led |= 1u << PadSlot(mask, p, lead);
+      CHECK(led == 0xF);
+      if (lead >= 0 && (mask >> lead & 1)) CHECK(PadSlot(mask, 0, lead) == uint32_t(lead));
+      else CHECK(PadSlot(mask, 0, lead) == PadSlot(mask, 0));
+    }
+  }
+  // The third of three pads pressed Start on the title: it is player 1, the first two follow.
+  CHECK(PadSlot(0b0111, 0, 2) == 2 && PadSlot(0b0111, 1, 2) == 0 && PadSlot(0b0111, 2, 2) == 1 &&
+        PadSlot(0b0111, 3, 2) == 3);
+  CHECK(PadSlot(0b0011, 0, 2) == 0);  // a lead pad that is gone counts for nothing
+  // A trigger or pedal that stops at 250-254 counts as fully pressed (the game tests for 255).
+  CHECK(FullTrigger(249) == 249 && FullTrigger(250) == 255 && FullTrigger(254) == 255 && FullTrigger(255) == 255);
+  {
+    std::array<float, kActionCount> amount{};
+    amount[kAccelerate] = 0.985f;  // a stick held nearly to its edge
+    CHECK(Synthesize(amount, 0, 0).rt == 255);
+    amount[kAccelerate] = 0.5f;
+    CHECK(Synthesize(amount, 0, 0).rt == 128);
   }
   // The other pads fold into player 1: the second pad's pedal (RT) counts, buttons add up.
   PadState p1, p2;

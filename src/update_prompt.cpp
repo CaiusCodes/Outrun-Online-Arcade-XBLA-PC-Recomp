@@ -15,11 +15,10 @@
 // "OutRun Online Arcade.sh --update" (one folder up from this executable), which
 // downloads and checks the Linux tarball, replaces the program files
 // (resources/outrun_update.py) and starts the game again with the same options.
-// The Setup card has no Linux counterpart: it says how to import again.
+// The Setup card is Extra Courses there and on macOS (courses_prompt.cpp).
 //
-// macOS: the check works the same way (curl), but there is no updater or
-// setup there yet: a newer version is only reported, and the Setup card says
-// it is not available on macOS yet. Nothing starts the Linux .sh launcher.
+// macOS: the check works the same way (curl), but there is no updater there
+// yet: a newer version is only reported. Nothing starts the Linux .sh launcher.
 //
 // The box is drawn like the restart prompt (restart_prompt.cpp): the game's
 // option popup frame, capsule rows with the orange highlight, heavy italic
@@ -238,14 +237,6 @@ class Prompt final : public rex::ui::ImGuiDialog {
       true;
 #endif
 
-  // Linux and macOS: the Setup card only says how to import again (no setup window).
-  static constexpr bool kSetupWindow =
-#if defined(_WIN32)
-      true;
-#else
-      false;
-#endif
-
   void Close() {
     closing_ = true;
     std::lock_guard guard(shared->lock);
@@ -253,7 +244,7 @@ class Prompt final : public rex::ui::ImGuiDialog {
   }
 
   void Decide(int row) {
-    if (((kUpdateInGame && shown_ == Stage::Available) || (kSetupWindow && shown_ == Stage::Setup)) && row == 0) {
+    if (((kUpdateInGame && shown_ == Stage::Available) || shown_ == Stage::Setup) && row == 0) {
       const bool setup = shown_ == Stage::Setup;
       REXLOG_INFO(setup ? "Setup: open setup chosen" : "Check for Updates: update chosen");
       if (!StartLauncher(setup ? L"--manage" : L"--update", launchError_)) {
@@ -414,16 +405,6 @@ class Prompt final : public rex::ui::ImGuiDialog {
         detail = "Quit to the main menu first, then choose Check for Updates again.";
         break;
       case Stage::Setup:
-        if (!kSetupWindow) {
-#if defined(__APPLE__)
-          title = "Setup is not available on macOS yet.";
-          detail = "To import the game files again, build OutRun.app again with tools/macos/make-app.sh (docs/MACOS.md).";
-          break;
-#endif
-          title = "Setup is part of the Windows version.";
-          detail = "To import the game files again, close the game and start \"OutRun Online Arcade.sh\" --setup.";
-          break;
-        }
         title = "Close the game and open Setup?";
         detail = fromRace.load() ? "The race in progress ends. Start the game again with Play in Setup."
                                  : "Start the game again with Play in Setup.";

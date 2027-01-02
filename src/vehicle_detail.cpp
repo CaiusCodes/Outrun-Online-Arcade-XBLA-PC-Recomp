@@ -25,6 +25,7 @@
 #include <rex/hook.h>
 #include <rex/logging.h>
 #include <algorithm>
+#include <atomic>
 #include <array>
 #include <bit>
 #include <cstdint>
@@ -72,6 +73,11 @@ struct ShadowReach {
 };
 constexpr std::array<ShadowReach, 3> kShadows = {{{0, 0, 1}, {130, 32, 2}, {250, 56, 4}}};
 constexpr uint32_t kLargestMap = 4;  // 4096x4096 (a larger one only if the Render Scale asks for it)
+// Car Shadows Ultra: 8192x8192 on cards with 8 GB or more of their own memory (a 32-bit depth map of 256 MB). Without it,
+// from Render Scale 2x High and Ultra both met the 4096 cap and drew the same map.
+constexpr uint32_t kUltraLargestMap = 8;
+constexpr uint64_t kUltraMapMemory = 8ull << 30;
+std::atomic<uint64_t> g_video_memory{0};
 
 int Preset() { return std::clamp(REXCVAR_GET(outrun_vehicle_detail), 0, 2); }
 // Car Shadows: how many times larger each way the shadow map is drawn on top of Vehicle Detail's (docs/CAR-SHADOWS.md).
@@ -114,8 +120,15 @@ int outrun::vehicle_detail::CarShadows() {
   return native ? std::clamp(REXCVAR_GET(outrun_car_shadows), 0, 2) : 0;
 }
 
-uint32_t outrun::vehicle_detail::ShadowMapScaleFor(uint32_t render_scale, uint32_t map) {
-  return std::max(render_scale, std::min(render_scale * map, kLargestMap));
+void outrun::vehicle_detail::SetVideoMemory(uint64_t bytes) { g_video_memory = bytes; }
+
+uint32_t outrun::vehicle_detail::LargestMapPossible() {
+  return g_video_memory.load() >= kUltraMapMemory ? kUltraLargestMap : kLargestMap;
+}
+
+uint32_t outrun::vehicle_detail::ShadowMapScaleFor(uint32_t render_scale, uint32_t map, uint32_t largest) {
+  if (!largest) largest = CarShadows() == 2 ? LargestMapPossible() : kLargestMap;
+  return std::max(render_scale, std::min(render_scale * map, largest));
 }
 
 uint32_t outrun::vehicle_detail::ShadowMapScale(uint32_t render_scale, int preset) {

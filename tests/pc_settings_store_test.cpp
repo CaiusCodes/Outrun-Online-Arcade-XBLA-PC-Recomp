@@ -209,6 +209,34 @@ int main() {
       }
     }
     {
+      // Sun Highlights (row 35, setter 1059): 0 Off (the default, absent from older files) or 1 On; a bad value is
+      // refused (strict) or left out, which means Off.
+      Check(DefaultSettings()[kSunHighlightsRow]==0,"Sun highlights are not off by default");
+      SettingsValues v=DefaultSettings();v[kSunHighlightsRow]=1;SaveSettings(path,v);
+      { std::ifstream in(path); std::string saved((std::istreambuf_iterator<char>(in)), {});
+        Check(saved.find("outrun_sun_highlights = 1\n")!=std::string::npos,"Sun highlights not saved as its cvar"); }
+      Check(*LoadSettings(path)==v,"Sun highlights reload");
+      const char* head="fullscreen = false\nresolution_scale = 1\nshow_fps = false\n";
+      { std::ofstream out(path); out << head; }
+      Check((*LoadSettings(path))[kSunHighlightsRow]==0,"Older file without sun highlights is not Off");
+      // The keys without a row of their own (outrun_aspect_ratio, presentation_vsync, outrun_texture_pack) set no row
+      // of the longer list: 30-34 (kept free) stay 0.
+      { std::ofstream out(path); out << head << "outrun_aspect_ratio = 1\npresentation_vsync = true\noutrun_texture_pack = \"\"\n"
+            "outrun_sun_highlights = 1\n"; }
+      const auto both = *LoadSettings(path);
+      Check(both[5]==1 && both[kSunHighlightsRow]==1,"Sun highlights clash with older keys");
+      for (size_t i = kOpenDumpsRow+1; i < kSunHighlightsRow; ++i) Check(both[i]==0,"An older key set a free row");
+      for (const char* bad : {"outrun_sun_highlights = 2", "outrun_sun_highlights = true", "outrun_sun_highlights = "}) {
+        { std::ofstream out(path); out << head << bad << "\n"; }
+        bool rejected=false;try{LoadSettings(path);}catch(...){rejected=true;}
+        Check(rejected,"Invalid sun highlights accepted");
+        LoadReport report;
+        const auto loaded = LoadSettings(path, report);
+        Check(loaded && (*loaded)[kSunHighlightsRow]==0 && !report.warnings.empty(),"Invalid sun highlights not left out as Off");
+      }
+      Check(KnownSettingsKey("outrun_sun_highlights"),"KnownSettingsKey (Sun Highlights)");
+    }
+    {
       // V-Sync (Graphics): the SDK's vsync cvar; on when absent (older files: outrun.toml's vsync = true).
       SettingsValues v=DefaultSettings();v[17]=0;SaveSettings(path,v);
       { std::ifstream in(path); std::string saved((std::istreambuf_iterator<char>(in)), {});
@@ -286,6 +314,9 @@ int main() {
               saved.find("outrun_texture_dump_format = 1\n")!=std::string::npos, "Textures card keys not written"); }
       Check(*LoadSettings(path)==v,"Textures card reload");
       v[kTexturePackRow]=1;SaveSettings(path,v);Check(*LoadSettings(path)==v,"Texture pack All reload");
+      // Dump all textures (row 23, an action like the Open rows): never saved, read back as 0.
+      { SettingsValues d=v;d[kDumpAllRow]=1;d[kOpenDumpsRow]=1;SaveSettings(path,d);
+        const auto back=*LoadSettings(path);Check(back[kDumpAllRow]==0 && back[kOpenDumpsRow]==0 && back==v,"Dump all textures row saved"); }
       // A saved pack whose folder is gone stays chosen (it is added to the list).
       SetTexturePacks({"Alpha"});
       { std::ofstream out(path); out << "fullscreen = false\nresolution_scale = 1\nshow_fps = false\n"
@@ -419,9 +450,59 @@ int main() {
             "Saved file doesn't reload with only the unknown key left out");
       Check(!KnownSettingsKey("outrun_future_option") && KnownSettingsKey("outrun_wheel"), "KnownSettingsKey");
     }
+    {
+      // Extra courses: outrun_course_set (0-3, the menu's) and the paths of the player's own copies (Setup's): checked,
+      // absent from files that never had them, kept by every Accept.
+      const char* base = "fullscreen = false\nresolution_scale = 1\nshow_fps = false\n";
+      const auto text = [&] { std::ifstream in(path); return std::string((std::istreambuf_iterator<char>(in)), {}); };
+      const char* const folder = "extra_c2c_folder = \"D:\\\\Games #1\\\\Coast 2 Coast\"\n";  // D:\\Games #1\\Coast 2 Coast
+      const char* const image = "extra_or2_image = \"\\\\\\\\nas\\\\iso\\\\OutRun 2 \xC3\xA9.iso\"\n";  // \\\\nas\\iso\\...
+      { std::ofstream out(path); out << base; }
+      SettingsSession none(*LoadSettings(path));
+      none.Stage(2,1);
+      Check(none.Accept(path,error) && text().find("extra_")==std::string::npos && text().find("outrun_course_set")==std::string::npos,
+            "Extra courses keys written when never set");
+      { std::ofstream out(path); out << base << "outrun_course_set = 2   # Scud Race\n" << folder << image; }
+      Check(LoadSettings(path).has_value(), "Extra courses keys refused");
+      LoadReport report;
+      Check(LoadSettings(path,report).has_value() && report.warnings.empty() && report.taken.size()==6, "Extra courses keys warned about");
+      Check(report.taken[3]==std::pair<std::string,std::string>("outrun_course_set","2") &&
+            report.taken[4]==std::pair<std::string,std::string>("extra_c2c_folder","\"D:\\Games #1\\Coast 2 Coast\"") &&
+            report.taken[5].second=="\"\\\\nas\\iso\\OutRun 2 \xC3\xA9.iso\"", "Paths not taken as plain text");
+      SettingsSession keep(*LoadSettings(path));
+      keep.Stage(2,1);
+      Check(keep.Accept(path,error) && text().find("outrun_course_set = 2\n")!=std::string::npos && text().find(folder)!=std::string::npos &&
+            text().find(image)!=std::string::npos, "Accept dropped the extra courses keys");
+      Check(LoadSettings(path).has_value(), "Saved extra courses file does not reload");
+      { std::ofstream out(path); out << base << "extra_c2c_folder = \"\"\noutrun_course_set = 0\n"; }
+      Check(LoadSettings(path).has_value(), "Empty folder or Original refused");
+      const std::string tooLong = "extra_c2c_folder = \"" + std::string(1025,'x') + "\"";
+      for (const std::string& bad : {std::string("outrun_course_set = 4"), std::string("outrun_course_set = -1"), std::string("outrun_course_set = "),
+                                     std::string("outrun_course_set = \"1\""), std::string("outrun_course_set = 1\noutrun_course_set = 1"),
+                                     std::string("extra_c2c_folder = D:\\\\Games"), std::string("extra_c2c_folder = \"D:\\Games\""),
+                                     std::string("extra_c2c_folder = \"D:\\\\Games\\\""), std::string("extra_c2c_folder = \"a\"b\""),
+                                     std::string("extra_c2c_folder = \""), std::string("extra_or2_image = true"), tooLong,
+                                     std::string("extra_or2_image = \"a\"\nextra_or2_image = \"b\"")}) {
+        { std::ofstream out(path); out << base << bad << '\n'; }
+        bool rejected=false;try{LoadSettings(path);}catch(...){rejected=true;}
+        Check(rejected, "Invalid extra courses value accepted");
+        Check(LoadSettings(path,report).has_value() && report.warnings.size()==1, "Invalid extra courses value cost more than its line");
+      }
+      Check(KnownSettingsKey("outrun_course_set") && KnownSettingsKey("extra_c2c_folder") && KnownSettingsKey("extra_or2_image"), "KnownSettingsKey");
+      // Two long paths don't make the file too large to read.
+      { std::ofstream out(path); out << base << "extra_c2c_folder = \"" << std::string(1024,'x') << "\"\nextra_or2_image = \"" << std::string(1024,'y') << "\"\n"; }
+      SettingsSession large(*LoadSettings(path));
+      large.Stage(2,1);
+      Check(large.Accept(path,error) && LoadSettings(path).has_value() && text().find(std::string(1024,'y'))!=std::string::npos, "Long paths lost");
+      // A '#' inside a texture pack's name is part of it.
+      SetTexturePacks({"Pack #1"});
+      SettingsValues pack = DefaultSettings(); pack[kTexturePackRow]=2; SaveSettings(path,pack);
+      Check(*LoadSettings(path)==pack, "Texture pack name cut at #");
+      SetTexturePacks({});
+    }
     std::filesystem::remove(path);
     std::filesystem::remove(directory);
-    std::cout << "PASS: staged/committed separation, Cancel, atomic Accept/reload, locked-file preservation, legacy VSync migration, renderer/API, API written only once picked, Textures card, malformed input, game language, steering wheel, forgiving load\n";
+    std::cout << "PASS: staged/committed separation, Cancel, atomic Accept/reload, locked-file preservation, legacy VSync migration, renderer/API, API written only once picked, Textures card, malformed input, game language, steering wheel, forgiving load, extra courses\n";
     return 0;
   } catch (const std::exception& e) { std::cerr << e.what() << " (evidence: " << directory << ")\n"; return 1; }
 }

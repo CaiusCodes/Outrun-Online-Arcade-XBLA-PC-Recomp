@@ -79,6 +79,11 @@ done
 if grep -aq guest_output_ffx "$RES/librexruntime.so" && ! ls "$STAGE/licenses/LICENSE-FidelityFX-"*.txt >/dev/null 2>&1; then
   echo "AUDIT: the FidelityFX shaders ship without their licence files" >&2; bad=1
 fi
+# libmspack and FFmpeg (LGPL 2.1) are inside librexruntime.so: their licences and the note on their source ship.
+for n in libmspack FFmpeg; do
+  [ -f "$STAGE/licenses/LICENSE-$n-LGPL-2.1.txt" ] || { echo "AUDIT: LICENSE-$n-LGPL-2.1.txt missing" >&2; bad=1; }
+  grep -q "^Source: https://github\.com/.*/$n" "$STAGE/licenses/THIRD_PARTY_NOTICES.txt" || { echo "AUDIT: $n source note missing" >&2; bad=1; }
+done
 # The AI texture upscaler (ncnn with glslang, the PBRify model, stb) is built into the game: its licences ship.
 for n in ncnn glslang stb PBRify; do
   [ -f "$STAGE/licenses/LICENSE-$n.txt" ] || { echo "AUDIT: LICENSE-$n.txt missing" >&2; bad=1; }

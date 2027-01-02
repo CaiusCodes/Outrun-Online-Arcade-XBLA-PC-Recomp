@@ -146,6 +146,18 @@ class Prompt final : public rex::ui::ImGuiDialog {
  public:
   Prompt(rex::ui::ImGuiDrawer* drawer, rex::ui::Window* window) : ImGuiDialog(drawer), window_(window) {}
   bool WantsContinuousRedraw() const override { return open_ || pending.load(); }
+  bool RestartNow() {
+    restart = true;
+    if (!Relaunch()) {  // stay, rather than close with nothing to come back
+      restart = false;
+      return false;
+    }
+    if (window_) {
+      auto* window = window_;
+      window_->app_context().CallInUIThreadDeferred([window] { window->RequestClose(); });
+    }
+    return true;
+  }
 
  private:
   rex::ui::Window* window_;
@@ -158,16 +170,7 @@ class Prompt final : public rex::ui::ImGuiDialog {
   void Decide(int row) {
     REXLOG_INFO("Restart prompt: {}", row == 0 ? "restart now" : "later");
     closing_ = true;
-    if (row != 0) return;
-    restart = true;
-    if (!Relaunch()) {  // stay, rather than close with nothing to come back
-      restart = false;
-      return;
-    }
-    if (window_) {
-      auto* window = window_;
-      window_->app_context().CallInUIThreadDeferred([window] { window->RequestClose(); });
-    }
+    if (row == 0) RestartNow();
   }
 
   void OnDraw(ImGuiIO& io) override {
@@ -314,6 +317,8 @@ void Show() {
   REXLOG_INFO("Restart prompt: shown (a restart setting changed)");
   pending = true;
 }
+
+bool RestartNow() { return prompt && prompt->RestartNow(); }
 
 void Shutdown() {
   prompt.reset();

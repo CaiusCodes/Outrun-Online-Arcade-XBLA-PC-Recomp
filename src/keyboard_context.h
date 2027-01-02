@@ -43,10 +43,7 @@ class ContextKeys {
       int64_t at=pendingAt_[i].load();
       if(!at || now<at+steam_keys::kAfterMs)continue;
       if(!pendingAt_[i].compare_exchange_strong(at,0))continue;
-      if(steam_keys::padPresses.Coincides(at)) {
-        steam_keys::NoteDropped(i==0?"Escape":i==1?"Backspace":i==2?"Enter":"Space");
-        continue;
-      }
+      if(steam_keys::Drop(at,i==0?"Escape":i==1?"Backspace":i==2?"Enter":"Space"))continue;
       pulse_.Press(buttons_[i].load(),now);
       if(down_[i].load())held_[i].store(true);
     }

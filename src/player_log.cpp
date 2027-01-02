@@ -3,6 +3,8 @@
 #include "player_log.h"
 #include "hitch_recorder.h"
 #include "stage_preload.h"
+#include "extra_courses.h"
+#include "extra_routes.h"
 #include "crash_report.h"
 #include "recomp_achievements.h"
 #include "graphics_api.h"
@@ -79,26 +81,54 @@ struct Stage { const char* code; const char* name; int stage; int column; };
 // stages; docs/PLAYER_LOG.md). Names as the port's notes use them; MAYA,
 // ALAS and FLOR keep the game's internal names (Text\English_US.bin).
 constexpr Stage kStages[] = {
-    {"BEAC", "Palm Beach", 1, 0},
+    {"BEAC", "Sunny Beach", 1, 0},
     {"SANF", "Bay Area", 2, 0},         {"YOSE", "National Park", 2, 1},
     {"NIAG", "Water Falls", 3, 0},      {"SEQU", "Big Forest", 3, 1},     {"GRAN", "Canyon", 3, 2},
     {"MACH", "Lost City", 4, 0},        {"LASV", "Casino Town", 4, 1},    {"ALAS", "Alaska", 4, 2},
     {"AMAZ", "Jungle", 4, 3},
     {"EAST", "Giant Statues", 5, 0},    {"MAYA", "Maya", 5, 1},           {"PRIN", "Floral Village", 5, 2},
     {"FLOR", "Florida", 5, 3},          {"NEWY", "Skyscrapers", 5, 4},
+    // OutRun 2's (extra_courses.h), placed as in its course data (csc_data_2.bin); names of the game's stage list.
+    {"PALM", "Palm Beach (OutRun 2)", 1, 0},
+    {"LAKE", "Deep Lake", 2, 0},        {"ALPI", "Alpine", 2, 1},
+    {"CAST", "Castle Wall", 3, 0},      {"FORE", "Coniferous Forest", 3, 1}, {"DESE", "Desert", 3, 2},
+    {"CLOU", "Cloudy Highland", 4, 0},  {"INDU", "Industrial Complex", 4, 1}, {"SNOW", "Snow Mountain", 4, 2},
+    {"GHOS", "Ghost Forest", 4, 3},
+    {"TULI", "Tulip Garden", 5, 0},     {"METR", "Metropolis", 5, 1},     {"RUIN", "Ancient Ruins", 5, 2},
+    {"IMPE", "Imperial Avenue", 5, 3},  {"CAPE", "Cape Way", 5, 4},
 };
 const Stage* FindStage(const std::string& code) {
-  for (const Stage& s : kStages)
-    if (_stricmp(s.code, code.c_str()) == 0) return &s;
+  // Scud Race and Daytona run on borrowed stage folders (extra_routes.h).
+  if (int number = 0; const char* name = outrun::extra::routes::StageName(code, number)) {
+    static Stage own[4] = {};
+    static std::string codes[4];
+    codes[number - 1] = outrun::extra::routes::StageCode(code);
+    own[number - 1] = {codes[number - 1].c_str(), name, number, 0};
+    return &own[number - 1];
+  }
+  // In a race in reverse every stage is the reverse one (folder XXXX_R; its sky is the normal stage's file).
+  static const auto texts = [] {
+    std::array<std::pair<std::string, std::string>, std::size(kStages)> texts;
+    for (size_t i = 0; i < texts.size(); ++i) texts[i] = {std::string(kStages[i].code) + "_R", std::string(kStages[i].name) + " (reverse)"};
+    return texts;
+  }();
+  static const auto reverse = [] {
+    std::array<Stage, std::size(kStages)> stages;
+    for (size_t i = 0; i < stages.size(); ++i) stages[i] = {texts[i].first.c_str(), texts[i].second.c_str(), kStages[i].stage, kStages[i].column};
+    return stages;
+  }();
+  for (size_t i = 0; i < std::size(kStages); ++i)
+    if (_stricmp(kStages[i].code, code.c_str()) == 0) return outrun::extra::RaceReverse() ? &reverse[i] : &kStages[i];
   return nullptr;
 }
+constexpr uint32_t kTuning = 0xE6BC369C;
 struct Script { uint32_t hash; const char* screen; };
 // frontend.sbn's 27 scripts (name hash -> the screen it is), docs/MENU_SYSTEM.md.
 constexpr Script kScripts[] = {
     {0x0E6B27A4, "title"}, {0x7FE653EA, "main menu"}, {0x6B185A6B, "help & options"},
     {0x1C39026A, nullptr},  // menu_manager: cards of whichever menu is open
     {0x0D4B66A5, "pause"}, {0xA711BBFF, "car select"}, {0x0732D2DF, "race options"},
-    {0xA6BD9709, "music select"}, {0xBF7B11E0, "transmission select"}, {0xE6BC369C, "tuning"},
+    {0xA6BD9709, "music select"}, {0xBF7B11E0, "transmission select"}, {kTuning, "tuning"},
     {0x40CAC580, "leaderboards"}, {0x40EBD9BB, "achievements"}, {0xB470F0DF, "content download"},
     {0xC73FD6C0, nullptr}, {0x5FDDD366, nullptr}, {0xDAFA80FC, nullptr}, {0xDDD7D9B8, nullptr},
     {0x5BB0DBAC, nullptr},  // message boxes and saving: keep the screen under them
@@ -151,8 +181,10 @@ double g_stage_start = 0;            // g_race_time when the current stage began
 int g_lap = 1;                       // Continuous Mode: after stage 5 the race goes on from stage 1
 // " lap N" from the second lap on.
 std::string LapText() { return g_lap > 1 ? fmt::format(" lap {}", g_lap) : std::string(); }
-bool g_clock_running = false;        // the start line (first BK section) has loaded
+bool g_clock_running = false;        // the start line (first BK section) has loaded, or OnRaceClock()
+std::atomic<bool> g_direction{false};  // the tuning box asks for the direction, not for the car setting (OnDirectionAsked)
 std::atomic<bool> g_driving{false};  // Driving(): set at each Swap from the state above
+std::atomic<bool> g_countdown{false};  // Countdown(): likewise
 double g_last_file = 0;              // last file open (loading)
 int g_races = 0;
 std::set<std::string> g_stages_played;
@@ -208,7 +240,7 @@ void EndRace(const char* how) {
   if (!g_in_race) return;
   // The goal is the last stage's column (A = left). The ranking's sign files are no guide: the table loads the
   // other entries' goal letters too (a D goal was logged as E, 29 Dec 2026).
-  if (g_goal && g_stage && g_stage->stage == 5) g_goal_letter = char('A' + g_stage->column);
+  if (g_goal && g_stage && g_stage->stage == 5 && (g_multiplayer || !outrun::extra::RaceAllStages())) g_goal_letter = char('A' + g_stage->column);
   if (REXCVAR_GET(outrun_log_breadcrumbs))
     REXLOG_INFO("Game: race {} end ({}): reached stage {} '{}'{} route {}, {}, race {}", g_races, how, g_stage_number,
                 g_stage ? g_stage->name : "?", LapText(), g_route.empty() ? "-" : g_route,
@@ -220,6 +252,14 @@ void EndRace(const char* how) {
   g_stage_number = 0;
   g_route.clear();
   g_goal = false;
+}
+
+// ", course set OutRun 2" in a race on an extra course set (extra_courses.h).
+std::string SetText() {
+  const auto set = outrun::extra::RaceCourseSet();
+  const bool reverse = outrun::extra::RaceReverse();
+  if (g_multiplayer || (set == outrun::extra::CourseSet::kOriginal && !reverse)) return {};
+  return fmt::format(", course set {}{}", outrun::extra::CourseSetName(set), reverse ? " (reverse)" : "");
 }
 
 void StartRace() {
@@ -235,15 +275,20 @@ void StartRace() {
   g_goal_letter = 0;
   const std::string mode = g_multiplayer ? "LAN/online" : g_time_attack ? "Time Attack" : g_game_mode;
   if (REXCVAR_GET(outrun_log_breadcrumbs))
-    REXLOG_INFO("Game: race {} start: mode {}, car {}", g_races, mode, g_car.empty() ? "?" : g_car);
+    REXLOG_INFO("Game: race {} start: mode {}{}, car {}", g_races, mode, SetText(), g_car.empty() ? "?" : g_car);
 }
 
 // The stage the car is now on (its gate, a BK section, has loaded).
 void EnterStage(const Stage* s) {
   g_pending = nullptr;
   if (g_stage == s) return;
-  // A fork: the next stage's column says which way (same column = left).
-  if (g_stage && s->stage == g_stage->stage + 1)
+  // A fork: the next stage's column says which way (same column = left). With all 15 stages in one race there is no way to
+  // choose, and they are simply counted.
+  const bool all = !g_multiplayer && outrun::extra::RaceAllStages();
+  const int number = all ? g_stage_number + 1 : s->stage;
+  if (all)
+    ;
+  else if (g_stage && s->stage == g_stage->stage + 1)
     g_route += s->column == g_stage->column ? 'L' : s->column == g_stage->column + 1 ? 'R' : '?';
   else if (g_stage && s->stage < g_stage->stage) {  // past the goal and on again (Continuous Mode)
     ++g_lap;
@@ -251,11 +296,11 @@ void EnterStage(const Stage* s) {
   }
   g_stage = s;
   g_stage_start = g_race_time;
-  g_stage_number = s->stage;
+  g_stage_number = number;
   g_stages_played.insert(s->code);
   ++g_stage_entries;
   if (REXCVAR_GET(outrun_log_breadcrumbs))
-    REXLOG_INFO("Game: stage {} '{}' ({}){} route {}, race {}", s->stage, s->name, s->code, LapText(),
+    REXLOG_INFO("Game: stage {} '{}' ({}){} route {}, race {}", number, s->name, s->code, LapText(),
                 g_route.empty() ? "-" : g_route, Clock2(g_race_time));
 }
 
@@ -646,14 +691,15 @@ std::string CpuDescription() {
 #endif
 }
 
-// (Empty: a row not used here, pc_settings_store.h; the Textures card's rows are 24-29.)
-constexpr const char* kRowNames[30] = {"Display Mode", "Render Scale", "Show FPS", "Window Resolution", "Image Filter",
+// (Empty: a row not used here, pc_settings_store.h; the Textures card's rows are 24-29, Sun Highlights 35.)
+constexpr const char* kRowNames[36] = {"Display Mode", "Render Scale", "Show FPS", "Window Resolution", "Image Filter",
                                        "Aspect Ratio", "Renderer", "Graphics API", "Texture Filtering",
                                        "Anti-aliasing", "Vivid Colors", "Contrast", "Black Level", "HUD",
                                        "FPS (experimental)", "HUD Position", "Reflections", "V-Sync",
                                        "Smooth Foliage", "Smooth Picture", "Vehicle Detail", "Bloom", "Car Shadows", "",
                                        "AI Textures", "Texture Pack", "Open Pack Folder", "Dump Textures",
-                                       "Dump Format", "Open Dumps Folder"};
+                                       "Dump Format", "Open Dumps Folder", "", "", "", "", "",
+                                       "Sun Highlights"};
 std::string RowValue(size_t row, unsigned v) {
   static const std::vector<std::vector<const char*>> kValues = {
       {"Windowed", "Fullscreen"}, {"1x", "2x", "3x", "25%", "50%", "75%"}, {"Off", "On"},
@@ -674,7 +720,8 @@ std::string RowValue(size_t row, unsigned v) {
     return v-2 < packs.size() ? "\"" + packs[v-2] + "\"" : std::to_string(v);
   }
   if (row == pc_menu::kTexturePackRow) return v ? "All" : "Off";
-  if (row == pc_menu::kDumpRow) return v ? "On" : "Off";
+  if (row == pc_menu::kDumpRow) return v ? "While playing" : "Off";
+  if (row == pc_menu::kSunHighlightsRow) return v ? "On" : "Off";
   if (row == pc_menu::kDumpFormatRow) return v ? "DDS" : "PNG";
   if (row < kValues.size() && v < kValues[row].size()) return kValues[row][v];
   return std::to_string(v);
@@ -723,7 +770,8 @@ void LogHeader(rex::Runtime* runtime) {
     const auto v = pc_menu::CurrentSettings();
     for (size_t i = 0; i < v.size(); ++i) {
       // (renderer: outrun.toml's gpu_native, above; rows not used here; Open rows: actions)
-      if (i == 6 || !*kRowNames[i] || i == pc_menu::kOpenPackRow || i == pc_menu::kOpenDumpsRow) continue;
+      if (i == 6 || !*kRowNames[i] || i == pc_menu::kOpenPackRow || i == pc_menu::kOpenDumpsRow || i == pc_menu::kDumpAllRow)
+        continue;
       // Graphics API never picked: the row only shows its default; say auto and what runs.
       const std::string value = i == 7 && !outrun::graphics_api::g_choice.chosen ? "auto (" + RunningApi() + ")"
                                                                                   : RowValue(i, v[i]);
@@ -904,7 +952,7 @@ void OnSchedulerFrame(bool menu, uint32_t script) {
   if (script) {
     bool known = false;
     const char* s = ScreenOf(script, known);
-    if (s) screen = s;
+    if (s) screen = script == kTuning && g_direction ? "direction select" : s;
     else if (!known) screen = fmt::format("script {:08X}", script);
     else return;  // a dialog or the card manager: the screen under it stays
   } else {
@@ -942,6 +990,7 @@ void OnSwap() {
     ++g_swaps;
     ++g_window_frames;
     g_driving.store(g_in_race && g_clock_running && !g_paused && g_screen == "race", std::memory_order_relaxed);
+    g_countdown.store(g_in_race && !g_clock_running && !g_paused && g_screen == "race", std::memory_order_relaxed);
     // Hitches: a frame over 100 ms while driving, at most one line every 5 s
     // (the rest are counted in the next line and the session summary).
     if (g_last_swap && g_in_race && g_clock_running && !g_paused && g_screen == "race" && now - g_last_swap > 0.1) {
@@ -996,7 +1045,7 @@ void OnSwap() {
   if (mark) Mark();
 }
 
-void OnSettingsAccepted(const std::array<unsigned, 30>& before, const std::array<unsigned, 30>& after) {
+void OnSettingsAccepted(const std::array<unsigned, 36>& before, const std::array<unsigned, 36>& after) {
   std::string changed;
   for (size_t i = 0; i < after.size(); ++i)
     if (before[i] != after[i])
@@ -1032,4 +1081,10 @@ double RaceSeconds() {
   return g_in_race ? g_race_time : -1.0;
 }
 bool Driving() { return g_driving.load(std::memory_order_relaxed); }
+bool Countdown() { return g_countdown.load(std::memory_order_relaxed); }
+void OnRaceClock() {
+  std::lock_guard lock(g_mutex);
+  if (g_in_race) g_clock_running = true;
+}
+void OnDirectionAsked(bool asked) { g_direction = asked; }
 }  // namespace outrun::player_log

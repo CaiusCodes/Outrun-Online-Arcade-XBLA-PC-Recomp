@@ -75,6 +75,7 @@
 
 #include "generated/default/outrun_init.h"  // PPCContext, generated function declarations
 #include "native_shaders.h"
+#include "extra_music.h"
 #include "texture_packs.h"  // Help & Options > Textures: dumps, packs, AI textures
 #include "graphics_api.h"
 #include "gpu_hang_watch.h"
@@ -151,6 +152,12 @@ REXCVAR_DEFINE_INT32(gpu_native_test_intel, 0, "GPU",
                      "Native renderer test: 1 = treat the game's GPU as Intel when the Graphics API is picked at start");
 REXCVAR_DEFINE_INT32(gpu_native_trace_frame, 0, "GPU",
                      "Native renderer test: log every draw, clear, resolve and target change of this frame (0 = off)");
+// Settings > Sun Highlights (pc-settings.toml; docs/CAR-LIGHT.md): native_shaders.cpp sun_highlight.
+REXCVAR_DEFINE_INT32(outrun_sun_highlights, 0, "OutRun/Graphics",
+                     "Sun highlights on cars, wheels, chrome and drivers (native renderer): 0 Off (as the Xbox 360, where "
+                     "they never show), 1 On")
+    .range(0, 1);
+REXCVAR_DEFINE_DOUBLE(gpu_native_sun_strength, 1.0, "GPU", "Sun Highlights test: strength of the highlight");
 REXCVAR_DEFINE_BOOL(gpu_native_f9_trace, false, "GPU",
                     "Tester tool: F9 traces the next two frames into the log (off in releases)");
 REXCVAR_DEFINE_BOOL(gpu_native_draw_stacks, false, "GPU",
@@ -281,6 +288,7 @@ REXCVAR_DEFINE_BOOL(gpu_native_async_textures, false, "GPU",
 // a frame are prepared on the worker and put in at most ~2 ms a frame (at least one), so they spread over
 // frames: on a fast PC they appear a frame or two later, on a slow one a few frames later, with no hitch.
 // The front end and the stage loads before the start line keep loading in the frame (no missing pictures).
+// The start countdown spreads them too after its first picture (spread_race_textures).
 REXCVAR_DEFINE_BOOL(gpu_native_race_textures_spread, true, "GPU",
                     "Native renderer: while driving, spread bursts of new textures over frames (prepared on a "
                     "worker thread, put in ~2 ms a frame) so slow PCs do not stutter before checkpoints");
@@ -571,7 +579,7 @@ std::atomic<uint64_t> g_game_steps{0};
 // The periodic statistics lines (frame, pools, video memory, queue lag, GPU
 // time): once a minute at 60 fps, so the player log stays short.
 constexpr uint64_t kStatsFrames = 3600;
-namespace outrun::player_log { void OnSwap(); std::string Where(); rex::ui::Window* AppWindow(); double RaceSeconds(); bool Driving(); }
+namespace outrun::player_log { void OnSwap(); std::string Where(); rex::ui::Window* AppWindow(); double RaceSeconds(); bool Driving(); bool Countdown(); }
 // Test freeze (test_freeze below; test_capture.cpp)
 REXCVAR_DEFINE_STRING(outrun_test_freeze_ai, "0,2,4,0", "OutRun/Diagnostics",
                       "Test freeze: the outrun_ai_textures values shot in turn while the game is held (4p: AI 4x with the "
@@ -1191,6 +1199,7 @@ struct Native {
   uint32_t tex_requests = 0;  // new textures asked for this frame (many = a level load)
   double tex_commit_ms = 0;   // worker-prepared textures put in this frame (gpu_native_race_textures_spread)
   uint32_t tex_waiting = 0, last_tex_waiting = 0;  // textures left waiting for a later frame (spread)
+  bool countdown_shown = false;  // the countdown's first picture (its burst of textures) is done: spread from here
   // Present pacing and its statistics.
   double pace_period = 1000.0 / 60.0, pace_next = 0, pace_last_arrival = 0, pace_waited_ms = 0;
   double pace_last_present = 0, pace_wait_sum = 0;
@@ -3547,6 +3556,9 @@ bool ensure_device() {
     const RenderDeviceDescription& d = g.device->getDescription();
     g.intel_igpu = d.vendor == RenderDeviceVendor::INTEL &&
                    (d.type == RenderDeviceType::INTEGRATED || d.dedicatedVideoMemory < (1ull << 30));
+    outrun::vehicle_detail::SetVideoMemory(d.type == RenderDeviceType::INTEGRATED ? 0 : d.dedicatedVideoMemory);
+    REXKRNL_INFO("ORNATIVE car shadows: {} MB of the card's own memory: Ultra's shadow map up to {}", d.dedicatedVideoMemory >> 20,
+                 outrun::vehicle_detail::LargestMapPossible() * 1024);
     REXKRNL_INFO("ORNATIVE Intel integrated graphics: {}; depth copy {}, cache fills {}", g.intel_igpu ? "yes" : "no",
                  depth_copy_on() ? "on" : "off (the last clear value)",
                  cache_fill_first() ? "before the frame list" : "between draws");
@@ -5450,6 +5462,7 @@ void to_prepared(const texture_packs::Image& img, PreparedTexture& p) {
 void apply(const uint32_t* f, PreparedTexture& p) {
   if (!p.ok || p.faces != 1 || p.levels.empty() || p.hud_mode > 0 || p.keyboard > 0) return;
   if (!texture_packs::Active()) return;
+  if (outrun::extra_music::IsTitleTexture(f[1] & 0xFFFFF000)) return;  // (a name on the radio we draw, no texture of the game's)
   texture_packs::Source s;
   s.xenos_format = f[1] & 0x3F;
   s.width = p.width;
@@ -5691,6 +5704,13 @@ const ResolvedTexture* shadow_map_texture(uint32_t tex) {
   return &r->second;
 }
 
+// gpu_native_race_textures_spread: new textures go to the worker and are put in ~2 ms a frame while driving, and in the
+// start countdown after its first picture (g.countdown_shown).
+bool spread_race_textures() {
+  if (!REXCVAR_GET(gpu_native_race_textures_spread)) return false;
+  return outrun::player_log::Driving() || (g.countdown_shown && outrun::player_log::Countdown());
+}
+
 uint32_t texture_slot(uint32_t tex, bool may_commit = false) {
   if (!tex) return 0;
   const auto r = g.resolved.find(tex);
@@ -5716,7 +5736,7 @@ uint32_t texture_slot(uint32_t tex, bool may_commit = false) {
   if (t.job) {  // on the worker
     if (!may_commit || !t.job->done.load(std::memory_order_acquire)) return 0;
     // Spread (gpu_native_race_textures_spread): ~2 ms of these a frame, at least one; the rest next frame.
-    if (g.tex_commit_ms > 2.0 && outrun::player_log::Driving()) {
+    if (g.tex_commit_ms > 2.0 && spread_race_textures()) {
       ++g.tex_waiting;
       return 0;
     }
@@ -5855,7 +5875,7 @@ uint32_t texture_slot(uint32_t tex, bool may_commit = false) {
   // While driving (gpu_native_race_textures_spread) every new texture goes to the worker, however many come
   // (the stage loads before the start line, the large bursts, are not driving), and is put in when ready
   // within ~2 ms a frame: the first one of a frame made here cost a whole new texture's time on a slow PC.
-  const bool spread = REXCVAR_GET(gpu_native_race_textures_spread) && outrun::player_log::Driving();
+  const bool spread = spread_race_textures();
   if (spread || (REXCVAR_GET(gpu_native_async_textures) && stage_number() != 90u && g.tex_requests <= 24 &&
                  g.tex_ms + (now_ms() - timer.t0) > 1.0)) {
     auto job = std::make_shared<TextureJob>();
@@ -6673,6 +6693,9 @@ void set_common_state(uint32_t dev) {
           sh[77] = uint32_t(cs);
           break;
         }
+  sh[78] = uint32_t(REXCVAR_GET(outrun_sun_highlights));  // g_NativeSunMode (c19.z), g_NativeSunStrength (c19.w)
+  const float sun_strength = float(REXCVAR_GET(gpu_native_sun_strength));
+  std::memcpy(&sh[79], &sun_strength, 4);
   sh[64] = (g32(dev + kDevVsBools) & 0xFFFF) | ((g32(dev + kDevPsBools) & 0xFFFF) << 16);  // g_Booleans
   sh[65] = 0;  // g_SwappedTexcoords (16-bit components are fixed on upload)
   sh[69] = g_spec_bits | (g_foliage_a2c && REXCVAR_GET(gpu_native_foliage_test) != 2 ? 8u : 0u);  // g_NativeSpecConstants (c17.y; bit 3 Smooth foliage)
@@ -6682,7 +6705,7 @@ void set_common_state(uint32_t dev) {
     const float* c = reinterpret_cast<const float*>(cbase + vs);  // (GoldenEye read the upload ring here)
     std::string guest;
     // OutRun's lighting registers too: c16-c21 (R_DRANGE, EYE, MATERIAL_DIFFUSE/AMBIENT/EMISSIVE, LIGHT_DIFFUSE).
-    for (uint32_t i : {0u, 1u, 2u, 3u, 7u, 16u, 17u, 18u, 19u, 20u, 21u, 26u, 27u, 98u, 99u, 100u}) {
+    for (uint32_t i : {0u, 1u, 2u, 3u, 7u, 9u, 16u, 17u, 18u, 19u, 20u, 21u, 26u, 27u, 32u, 37u, 72u, 73u, 74u, 98u, 99u, 100u}) {
       float f4[4];
       for (int k = 0; k < 4; ++k) { const uint32_t u = g32(dev + kDevVsConsts + i * 16 + k * 4); std::memcpy(&f4[k], &u, 4); }
       guest += fmt::format(" c{}[{} {} {} {}]", i, f4[0], f4[1], f4[2], f4[3]);
@@ -6997,7 +7020,9 @@ void warm_pipelines() {
       if (unique[i].slope_bias == 0.0f || g_scene_scale.percent < 100) continue;  // (below 1x: see pair_scale)
       for (uint32_t map = 2; map <= 16; map *= 2) {
         PipeRecord r = unique[i];
-        r.slope_bias *= float(outrun::vehicle_detail::ShadowMapScaleFor(g_scene_scale.percent / 100, map)) / float(g_scene_scale);
+        r.slope_bias *= float(outrun::vehicle_detail::ShadowMapScaleFor(g_scene_scale.percent / 100, map,
+                                                                          outrun::vehicle_detail::LargestMapPossible())) /
+                        float(g_scene_scale);
         if (seen.insert(XXH3_64bits(&r, sizeof(r))).second) unique.push_back(r);
       }
     }
@@ -11001,6 +11026,14 @@ void present_frame() {
       REXKRNL_INFO("ORNATIVE profile kind {:.3f} ms {}", ks[i].first, ks[i].second);
     g.prof_active = false;
   }
+  if (have_image && !interp_made_n && REXCVAR_GET(gpu_native_interp_dump) > 0) {  // (a test: no blended ones, the game's frame)
+    Interp::Picture one[2]{};
+    one[0].k = real_k;
+    one[0].alpha = 1.0f;
+    one[0].real = true;
+    one[1].k = UINT32_MAX;
+    interp_dump(one, 2, 0);
+  }
   if (have_image) {
     g_rslot_seq[g.slot] = ++g_rseq;  // (gpu_native_refresh_log: this frame, and its slot's end timestamp)
     pace_present();
@@ -11326,6 +11359,20 @@ void present_frame_finish(double p0, double p1, double p2, double p3) {
       }
     }
   g.last_pipe_ms = g.pipe_ms; g.last_tex_ms = g.tex_ms; g.last_pipe_n = g.pipe_n; g.last_tex_n = g.tex_n;
+  // The countdown's first picture (the loading screen gives way to it) brings ~115 textures at once: made there, as a
+  // level load. The rest of the countdown spreads them like driving (the camera cut to the start line, ~65 more, cost
+  // a 340 ms frame in the middle of the count with 5 ms a texture). After a retry most textures are still there and the
+  // first picture asks for few (5 on the added courses): then the vertex buffers of a whole scene tell it (440 and more;
+  // the loading screen has about 12). Looked at once the frame is done, so the first picture itself is always whole.
+  constexpr uint32_t kSceneBuffers = 200;
+  if (!outrun::player_log::Countdown()) {
+    g.countdown_shown = false;
+  } else if (const uint32_t buffers = g.last_vcache_hits + g.last_vcache_misses;
+             !g.countdown_shown && (g.tex_requests >= 24 || buffers >= kSceneBuffers)) {
+    g.countdown_shown = true;
+    REXKRNL_INFO("ORNATIVE start countdown: first picture at frame {} ({} new textures, {} vertex buffers); textures are "
+                 "spread from here", g.frames, g.tex_requests, buffers);
+  }
   g.pipe_ms = g.tex_ms = 0; g.pipe_n = g.tex_n = 0; g.tex_requests = 0;
   g.tex_commit_ms = 0; g.last_tex_waiting = g.tex_waiting; g.tex_waiting = 0;
   if ((g.frames % kStatsFrames) == kStatsFrames - 1) {
@@ -11513,6 +11560,10 @@ void native_depth_resolve(uint32_t dest) {
     r.w = tw;
     r.h = th;
     r.depth_src = nullptr;
+    if (r.shadow_map) {  // (each new size once: Vehicle Detail, Car Shadows and the Render Scale pick it)
+      static std::set<uint32_t> sizes;
+      if (sizes.insert(tw).second) REXKRNL_INFO("ORNATIVE car shadows: shadow map {}x{} (Car Shadows {})", tw, th, outrun::vehicle_detail::CarShadows());
+    }
   }
   if (r.depth_src != src) {
     // A set reading this depth target (a resolve from another pass's depth
@@ -13493,7 +13544,7 @@ void frame_stats(double interval_ms, double swap_ms) {
           SYSTEMTIME st;
           GetLocalTime(&st);
           std::fprintf(csv, "# t=0 at %02u:%02u:%02u.%03u local\nt_ms,interval_ms,swap_ms,stream_ms,new_textures,"
-                            "texture_ms,pipelines,pipeline_ms,recheck_ms,recheck_mb,draws_ms,textures_waiting\n",
+                            "texture_ms,pipelines,pipeline_ms,recheck_ms,recheck_mb,draws_ms,textures_waiting,vertex_buffers\n",
                        st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
           std::thread([] {
             for (;;) {
@@ -13514,10 +13565,10 @@ void frame_stats(double interval_ms, double swap_ms) {
     }
     if (csv) {
       char line[192];
-      const int n = std::snprintf(line, sizeof(line), "%.1f,%.2f,%.2f,%.2f,%u,%.2f,%u,%.2f,%.2f,%.1f,%.2f,%u\n",
+      const int n = std::snprintf(line, sizeof(line), "%.1f,%.2f,%.2f,%.2f,%u,%.2f,%u,%.2f,%.2f,%.1f,%.2f,%u,%u\n",
                                   now_ms() - csv_t0, interval_ms, swap_ms, stream_ms, g.last_tex_n, g.last_tex_ms,
                                   g.last_pipe_n, g.last_pipe_ms, g.last_rehash_ms, g.last_rehash_mb, g.last_sect[4],
-                                  g.last_tex_waiting);
+                                  g.last_tex_waiting, g.last_vcache_hits + g.last_vcache_misses);
       std::lock_guard<std::mutex> lock(csv_mutex);
       if (n > 0 && csv_pending.size() < (8u << 20)) csv_pending.append(line, size_t(std::min(n, int(sizeof(line)) - 1)));
     }

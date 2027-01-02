@@ -11,14 +11,21 @@
 #include "build_label.h"
 #include "keyboard_prompt.h"
 #include "restart_prompt.h"
+#include "texture_dump_panel.h"
 #include "update_prompt.h"
 #include "bindings_prompt.h"
 #include "exit_game.h"
 #include "ui_font.h"
 #include "pad_icons.h"
+#include "injected_input.h"
 #include "runtime_shortcuts.h"
 #include "userdata_location.h"
 #include "player_log.h"
+#include "extra_courses.h"
+#if OUTRUN_COURSES_SCREEN
+#include "courses/install.h"
+#include "courses_prompt.h"
+#endif
 #include "graphics_api.h"
 #include "gpu_preference.h"
 #include "recomp_achievements.h"
@@ -87,21 +94,30 @@ class OutrunPortableApp : public rex::ReXApp {
     outrun::build_label::Initialize(imgui_drawer());
     outrun::keyboard_prompt::Initialize(imgui_drawer(), window());
     outrun::restart_prompt::Initialize(imgui_drawer(), window());
+    outrun::texture_dump_panel::Initialize(imgui_drawer(), window());
     outrun::update_prompt::Initialize(imgui_drawer(), window());
     outrun::bindings_prompt::Initialize(imgui_drawer(), window());  // after update_prompt (test open= handler)
+#if OUTRUN_COURSES_SCREEN
+    outrun::courses_prompt::Initialize(imgui_drawer(), window(), config_path().parent_path());
+#endif
     outrun::exit_game::Initialize(window());
     // The game frame (Aspect Ratio) before pc_menu sizes the window for it.
     outrun::ultrawide::Initialize(window());
     outrun::pc_menu::InitializePrototype(runtime(), window());
     // Which controller is held and which device was used last, for the button prompts (pad_icons.h).
     outrun::pad_icons::Start();
+    // Keys and clicks another program sends, logged (issue #19, injected_input.h).
+    outrun::injected_input::Start();
     outrun::player_log::Startup(runtime(), window(), imgui_drawer());
+    outrun::extra::Startup(runtime());  // the extra courses' stage files (extra_courses.h)
     // RecompLauncher achievements: the list, earlier unlocks and new ones (recomp_achievements.h).
     if (runtime() && runtime()->kernel_state()) outrun::recomp_achievements::Start(achievements());
   }
   void OnShutdown() override {
+    outrun::texture_dump_panel::Shutdown();  // stops a running Dump all textures (its .part file is removed next time)
     outrun::recomp_achievements::Stop();
     outrun::pad_icons::Stop();
+    outrun::injected_input::Stop();
     outrun::wheel::Stop();  // its forces end with the game
     outrun::multiplayer::Shutdown();
     outrun::menu_affordances::Shutdown();
@@ -111,6 +127,9 @@ class OutrunPortableApp : public rex::ReXApp {
     outrun::player_log::Shutdown();
     outrun::update_prompt::Shutdown();
     outrun::bindings_prompt::Shutdown();
+#if OUTRUN_COURSES_SCREEN
+    outrun::courses_prompt::Shutdown();
+#endif
     outrun::exit_game::Shutdown();
     outrun::restart_prompt::Shutdown();  // last: may start the game again
   }
@@ -122,6 +141,10 @@ class OutrunPortableApp : public rex::ReXApp {
     // the Graphics API rule below can read and set it (graphics_api.h).
     if (!outrun::graphics_api::RegisterGpuPluginCvars())
       REXLOG_WARN("rexgpu-xenos.dll could not be loaded early; Graphics API left to the plugin");
+#if OUTRUN_COURSES_SCREEN
+    // Extra courses added or removed in the last session are put in place, with their line of pc-settings.toml.
+    for (const auto& line : outrun::courses::AtGameStart(config_path().parent_path())) REXLOG_INFO("{}", line);
+#endif
     outrun::pc_menu::LoadPrototypeSettings(config_path());
     // Setup's Steering wheel option (pc-settings.toml outrun_wheel; off: nothing starts), before the
     // controller reader below is made (wheel_input.h).

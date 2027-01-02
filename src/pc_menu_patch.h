@@ -13,7 +13,8 @@ inline constexpr uint32_t kFirstSetting = 1024;
 inline constexpr uint32_t kUpdateSetting = 1100;
 inline constexpr uint32_t kUpdateText = 0xFE504318, kUpdateDescription = 0xFE504319;
 // The seventh card, Setup, sends this id; pc_menu.cpp asks to close the game
-// and open the launcher's setup screen (update_prompt.cpp ShowSetup).
+// and open the launcher's setup screen (update_prompt.cpp ShowSetup). On Linux
+// and macOS, which have no setup window, it is Extra Courses (courses_prompt.cpp).
 inline constexpr uint32_t kSetupSetting = 1101;
 inline constexpr uint32_t kSetupText = 0xFE50431A, kSetupDescription = 0xFE50431E;
 // Button Mapping sends this id; pc_menu.cpp opens its box (bindings_prompt.cpp).
@@ -46,6 +47,10 @@ inline constexpr uint32_t kBloom = 0xFE504391;
 // pc_settings_store.h row 22 (after Bloom's 1045 / row 21 / 0xFE504391).
 // Rows after Bloom in the main menu's Settings and after Vehicle Detail in the pause menu's (pc_menu_patch.cpp).
 inline constexpr uint32_t kCarShadowsSetting = 1046, kCarShadows = 0xFE504392;
+// Sun Highlights (Off and On are the texts above): the sun's shine on cars, wheels and chrome, native_gpu.cpp.
+// Setter 1059 = pc_settings_store.h row 35 (1054-1058 and 0xFE5044C0-C9 kept free for another branch). After Car
+// Shadows in both Settings, which are full with it (nine rows each).
+inline constexpr uint32_t kSunHighlightsSetting = 1059, kSunHighlights = 0xFE5044D0;
 // Button Prompts and Controller Icons (pad_icons.h), in the pause menu's Settings after its rows. Their own
 // setter ids, outside the SettingsValues rows (pc_menu.cpp answers them), and texts.
 inline constexpr uint32_t kButtonPromptsSetting = 1111, kControllerIconsSetting = 1112;
@@ -61,6 +66,9 @@ inline constexpr uint32_t kAiTexturesLabel = 0xFE5043A2, kAi2x = 0xFE5043A3, kAi
                           kTexturePackLabel = 0xFE5043A5, kAllPacks = 0xFE5043A6, kOpenPackFolder = 0xFE5043A7,
                           kOpenText = 0xFE5043A8, kDumpLabel = 0xFE5043A9, kDumpFormatLabel = 0xFE5043AA,
                           kPngText = 0xFE5043AB, kDdsText = 0xFE5043AC, kOpenDumpsFolder = 0xFE5043AD;
+// Dump all textures (setter 1047, texture_dump_all.h) and the Dump textures row's On: "While playing". These three
+// are in the game's five languages (texture_dump_texts.h, pc_menu.cpp); the texts here are the English ones.
+inline constexpr uint32_t kWhilePlayingText = 0xFE5043AE, kDumpAllLabel = 0xFE5043B6, kDumpAllStart = 0xFE5043B7;
 inline constexpr uint32_t kPackNameText = 0xFE5043B0;  // (0xFE5043B0-B5)
 inline constexpr unsigned kMaxPacks = 6;
 struct Text { uint32_t id; std::string_view value; };
@@ -83,6 +91,7 @@ inline constexpr Text kTexts[] = {
     {kHudPosition, "HUD Position"}, {kHudEdges, "Screen Edges"}, {kHudCentred, "Centered 16:9"},
     {kReflections, "Reflections"}, {kReflUltra, "Ultra"}, {kVsyncText, "V-Sync"},
     {kVehicleDetail, "Vehicle Detail"}, {kBloom, "Bloom"}, {kCarShadows, "Car Shadows"},
+    {kSunHighlights, "Sun Highlights"},
     {kSmoothFoliage, "Smooth Foliage"}, {kSmoothPicture, "Smooth Picture"}, {kSmoothFxaa, "FXAA"}, {kSmoothSmaa, "SMAA"},
     {kGraphicsText, "Graphics"},
     {kGraphicsDescription, "Adjust the render scale, filtering, anti-aliasing and smoothing, reflections, HUD and V-Sync."},
@@ -105,15 +114,21 @@ inline constexpr Text kTexts[] = {
     {kUpdateText, "Check for Updates"},
     // pc_menu.cpp adds this copy's version on another line.
     {kUpdateDescription, "See whether a newer version of the PC port is available."},
+#if OUTRUN_COURSES_SCREEN
+    {kSetupText, "Extra Courses"},
+    {kSetupDescription, "Optional: add courses and songs from your own copies of Coast 2 Coast and OutRun 2."},
+#else
     {kSetupText, "Setup"},
-    {kSetupDescription, "Close the game and open Setup: game files, save folder, language, fullscreen and shortcut."},
+    {kSetupDescription, "Open Setup: game files, saves, language, and optional Coast 2 Coast and OutRun 2 courses."},
+#endif
     {kTexturesText, "Textures"},
     {kTexturesDescription, "Experimental. Sharper textures, upscaled by AI on this PC from your own game files. "
                            "A few signs stay original to keep them readable."},
     {kAiTexturesLabel, "Upscale the game's textures"}, {kAi2x, "AI 2x"}, {kAi4x, "AI 4x"},
     {kTexturePackLabel, "Texture pack"}, {kAllPacks, "All"}, {kOpenPackFolder, "Open pack folder"},
     {kOpenText, "Open"}, {kDumpLabel, "Dump textures"}, {kDumpFormatLabel, "Dump format"}, {kPngText, "PNG"},
-    {kDdsText, "DDS"}, {kOpenDumpsFolder, "Open dumps folder"},
+    {kDdsText, "DDS"}, {kOpenDumpsFolder, "Open dumps folder"}, {kWhilePlayingText, "While playing"},
+    {kDumpAllLabel, "Dump all textures"}, {kDumpAllStart, "Start"},
 };
 // Help & Options with the port's cards: Display and Graphics, whose native rows
 // are the PC settings (Settings keeps the game's own five rows, as on the Xbox

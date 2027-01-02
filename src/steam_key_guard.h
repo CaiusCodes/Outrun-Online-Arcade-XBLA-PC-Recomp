@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 
 // Steam's controller layouts can send keys and mouse clicks for pad buttons while the game also reads the
@@ -48,9 +49,36 @@ class PadPresses {
   std::atomic<uint32_t> next_{0};
 };
 inline PadPresses padPresses;
-inline bool Active(bool padConnected) { return enabled.load() && padConnected; }
+// Issue #19 follow-up: a pad can drop out (a ViGEm pad from x360ce / XOutput, even mid-race) while the helper
+// app behind it still sends Escape or a click for the pedal or a button, and with no pad left the key went
+// through and opened Exit Game. For kLostGraceMs after the last pad went away, the reserved keys and menu clicks
+// still wait and are dropped (a keyboard-only player, who never had a pad, is not affected).
+constexpr int64_t kLostGraceMs = 3000;
+inline std::atomic<int64_t> lastPadLostAt{INT64_MIN / 4};
+inline int64_t SteadyMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+inline void NoteAllPadsLost(int64_t now) { lastPadLostAt.store(now); }
+// A key or click at `time` came within the grace time after the last pad went away.
+inline bool AfterPadLoss(int64_t time) {
+  const int64_t lost = lastPadLostAt.load();
+  return time >= lost && time - lost < kLostGraceMs;
+}
+inline bool Active(bool padConnected) {
+  return enabled.load() && (padConnected || AfterPadLoss(SteadyMs()));
+}
 // Dropped keys and clicks, logged from the game thread (keyboard_context.cpp).
 inline std::atomic<uint32_t> dropped{0};
 inline std::atomic<const char*> lastDropped{""};
 inline void NoteDropped(const char* what) { lastDropped.store(what); dropped.fetch_add(1); }
+// Dropped because they came just after the last pad went away (logged apart, issue #19).
+inline std::atomic<uint32_t> droppedAfterLoss{0};
+inline std::atomic<const char*> lastDroppedAfterLoss{""};
+// Whether a held key or click is dropped; notes why.
+inline bool Drop(int64_t at, const char* what) {
+  if (padPresses.Coincides(at)) { NoteDropped(what); return true; }
+  if (enabled.load() && AfterPadLoss(at)) { lastDroppedAfterLoss.store(what); droppedAfterLoss.fetch_add(1); return true; }
+  return false;
+}
 }  // namespace outrun::steam_keys

@@ -7,7 +7,7 @@
 #include <vector>
 
 namespace outrun::pc_menu {
-using SettingsValues = std::array<unsigned, 30>; // fullscreen, render scale (kRenderScale*), FPS, output size, spatial filter;
+using SettingsValues = std::array<unsigned, 36>; // fullscreen, render scale (kRenderScale*), FPS, output size, spatial filter;
                                                 // next launch: aspect (0 Auto, 1 4:3, 2 16:9, 3 16:10, 4 21:9,
                                                 // 5 32:9), renderer (0 Plume, 1 Classic; read from older
                                                 // files, never saved: outrun.toml's gpu_native), API (0 Direct3D 12, 1 Vulkan);
@@ -24,15 +24,21 @@ using SettingsValues = std::array<unsigned, 30>; // fullscreen, render scale (kR
                                                 // Vehicle Detail (0 Original, 1 High, 2 Ultra;
                                                 // outrun_vehicle_detail, live); Bloom (0 Off, 1 On; outrun_bloom false/true,
                                                 // live; On when absent); Car Shadows (row 22: 0 Original, 1 High,
-                                                // 2 Ultra; outrun_car_shadows, live); row 23 kept free;
+                                                // 2 Ultra; outrun_car_shadows, live); row 23 (setter 1047): Dump all textures (Textures card, an action like the Open rows: never saved);
                                                 // Textures card (rows 24-29, setters 1048-1053): AI textures
                                                 // (0 Off, 1 2x, 2 4x), texture pack (0 Off, 1 All, 2+ the folder
                                                 // TexturePacks()[n-2]), Open pack folder (an action: never saved),
                                                 // dumps (0 Off, 1 On), dump format (0 PNG, 1 DDS), Open dumps
-                                                // folder (an action)
+                                                // folder (an action); rows 30-34 kept free, 0 (setters 1054-1058: another
+                                                // branch's); Sun Highlights (row 35, setter 1059: 0 Off, 1 On;
+                                                // outrun_sun_highlights, live; Off when absent)
 // The Textures card's rows (setter id = 1024 + row, pc_menu_patch.cpp).
 inline constexpr size_t kAiTexturesRow = 24, kTexturePackRow = 25, kOpenPackRow = 26, kDumpRow = 27,
                         kDumpFormatRow = 28, kOpenDumpsRow = 29;
+// Dump all textures (texture_dump_all.h): shown after Dump textures, in the row Car Shadows left free.
+inline constexpr size_t kDumpAllRow = 23;
+// Sun Highlights (Settings, main menu and pause menu).
+inline constexpr size_t kSunHighlightsRow = 35;
 // The texture pack folders the Texture pack row offers (textures\replacement, sorted, at most 6), set before
 // LoadSettings: a saved pack name not among them is added (it may come back).
 void SetTexturePacks(std::vector<std::string> names);
@@ -64,18 +70,21 @@ unsigned NearestChoice(const char* const choices[3], double value);
 struct PromptValues { unsigned prompts = 0, icons = 0; };
 void SetPromptValues(PromptValues values);
 PromptValues GetPromptValues();
+// outrun_course_set (the course set a session starts with: 0 Original, 1 OutRun 2, 2 Scud Race, 3 Daytona;
+// extra_courses.h) is no row either: LoadSettings checks it (the cvar loads from the file), SaveSettings carries it over.
 // A dedicated, validated TOML file; original outrun.toml is never rewritten.
 std::optional<SettingsValues> LoadSettings(const std::filesystem::path& path);
-// What a forgiving load (LoadSettings with a report) found: the lines it took, as key and TOML value, in file
-// order, and one warning per line it left out (malformed, an unknown key, a bad value or a repeated key), which
-// names the line. A file with warnings can't go to the SDK's TOML reader as it is (one bad line fails it all):
-// the game sets the taken lines' cvars itself (pc_menu.cpp).
+// What a forgiving load (LoadSettings with a report) found: the lines it took, as key and TOML value (a string is its
+// plain text between two quotes: a path's doubled backslashes are undone), in file order, and one warning per line
+// it left out (malformed, an unknown key, a bad value or a repeated key), which names the line. A file with warnings
+// can't go to the SDK's TOML reader as it is (one bad line fails it all): the game sets the taken lines' cvars itself
+// (pc_menu.cpp).
 struct LoadReport {
   std::vector<std::pair<std::string, std::string>> taken;
   std::vector<std::string> warnings;
 };
 // Forgiving: each line on its own; a bad one is left out with a warning, the rest kept; a missing key takes its
-// default. Throws only when the file can't be read (or is over 4 KB).
+// default. Throws only when the file can't be read (or is over 16 KB).
 std::optional<SettingsValues> LoadSettings(const std::filesystem::path& path, LoadReport& report);
 // Whether this version reads `key` in pc-settings.toml. Lines with any other key are kept by SaveSettings as
 // they were (a newer version's setting, say), so an Accept doesn't lose them.

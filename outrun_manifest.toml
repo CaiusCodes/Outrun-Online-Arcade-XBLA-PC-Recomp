@@ -9,6 +9,10 @@ game_root = "private/assets"
 file_path = "private/assets/default.xex"
 out_directory_path = "generated/default"
 includes = []
+# The game's setjmp and longjmp. Its shader compiler uses them to give up on a shader; translated as ordinary functions,
+# longjmp returned into the function that called it and the game crashed (30 December 2026).
+setjmp_address = 0x824B3A10
+longjmp_address = 0x824B36F0
 
 # Indirect startup target observed in the first D3D12 boot (2026-09-13).
 # The automatic scan omitted the entry immediately after sub_823AAC38.

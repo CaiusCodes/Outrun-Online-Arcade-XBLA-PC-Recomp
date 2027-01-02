@@ -104,6 +104,9 @@ inline void (*vpadHandler)(int count) = nullptr;
 // "config=<A-H>": the game's Controls > Configuration set (issue #19 tests): set by input_bindings.cpp.
 inline void (*configHandler)(int config) = nullptr;
 
+// outrun_test_driver: drives the race by itself (test_driver.cpp), after the script's own presses.
+inline void (*driveHandler)(rex::input::X_INPUT_STATE& state) = nullptr;
+
 // outrun_test_input_file: new lines appended to the file become steps timed
 // from when they are read (checked every 100 ms), for scripts driven live
 // over SSH. Returns the steps added since the last call.
@@ -287,6 +290,7 @@ inline bool Read(rex::input::X_INPUT_STATE* state) {
     }
   }
   state->gamepad.buttons = buttons;
+  if (driveHandler) driveHandler(*state);
   return true;
 }
 }  // namespace outrun::test_script

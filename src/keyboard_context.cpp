@@ -5,6 +5,7 @@
 #include "keyboard_context.h"
 #include "test_script.h"
 #include "steam_key_guard.h"
+#include "injected_input.h"
 #include "menu_pointer.h"
 #include "controller_prompts.h"
 #include "player_log.h"
@@ -100,6 +101,17 @@ REX_HOOK_RAW(sub_82145EE0) {
       if(count<=10 || count%50==0)
         REXLOG_INFO("Steam keys: ignored {} sent with a controller press ({} so far)",
                     outrun::steam_keys::lastDropped.load(),count);
+    }
+  }
+  outrun::injected_input::LogPending();
+  {
+    static uint32_t seenLoss=0;
+    const uint32_t count=outrun::steam_keys::droppedAfterLoss.load();
+    if(count!=seenLoss) {
+      seenLoss=count;
+      if(count<=10 || count%50==0)
+        REXLOG_INFO("Input: ignored {} that came within {} s after the last controller went away ({} so far)",
+                    outrun::steam_keys::lastDroppedAfterLoss.load(),outrun::steam_keys::kLostGraceMs/1000,count);
     }
   }
   outrun::player_log::OnSchedulerFrame(menu,outrun::pointer::polledScript.exchange(0));

@@ -233,7 +233,9 @@ uint32_t Input(uint32_t vm,uint8_t* base,uint32_t original) {
     }
   }
   int slot=-1;
-  const bool transmission=hash==0xBF7B11E0;
+  // The boxes with two cards: the transmission select and, in the same place, singleplayer_tuning (Time Attack's car setting,
+  // Normal or Reverse: extra_menu.h). Global 2 is the chosen card in both.
+  const bool transmission=hash==0xBF7B11E0 || hash==0xE6BC369C;
   if(hash==0x7FE653EA)slot=4;
   if(hash==0x6B185A6B && pc<optionsEditorStart.load())slot=1;
   if(slot<0 && !transmission && !(hash==0x6B185A6B && pc>=optionsEditorStart.load())) {
@@ -242,7 +244,7 @@ uint32_t Input(uint32_t vm,uint8_t* base,uint32_t original) {
       const auto candidate=REX_LOAD_U32(values+i*4);
       if(candidate<0x10000000 || candidate>0x80000000 || REX_LOAD_U32(candidate)!=7)continue;
       const auto items=ArrayEntry(base,candidate,4);
-      if(items>=0x10000000 && items<=0x80000000 && REX_LOAD_U32(items)>0 && REX_LOAD_U32(items)<=16)slot=i;
+      if(items>=0x10000000 && items<=0x80000000 && REX_LOAD_U32(items)>0 && REX_LOAD_U32(items)<=64)slot=i;  // (64: the music select with the player's own tracks)
     }
   }
   // The card menus and other screens under menu_manager's footer; the
@@ -267,7 +269,7 @@ uint32_t Input(uint32_t vm,uint8_t* base,uint32_t original) {
   const auto items=transmission?0:ArrayEntry(base,descriptor,4);
   if(!transmission && (items<0x10000000 || items>0x80000000))return original;
   const auto count=transmission?2:int(REX_LOAD_U32(items));
-  if(count<1 || count>16 || current<0 || current>=count || visibleSlot<0 || visibleSlot>3 || first<0 || first>=count)return original;
+  if(count<1 || count>64 || current<0 || current>=count || visibleSlot<0 || visibleSlot>3 || first<0 || first>=count)return original;
   if(auto action=scroll(false))return action;
   if(original){plan={};Clear();return original;}
   {

@@ -149,8 +149,8 @@ before playing.
 - Icon: `tools/macos/icon.png` (1024x1024) becomes `OutRun.icns` in the bundle.
 - No updater, launcher/importer, Developer ID signing or notarisation yet;
   data inside the bundle should move to `~/Library/Application Support`. In the
-  game, Check for Updates only reports a newer version, and the Setup card says
-  Setup is not available on macOS yet.
+  game, Check for Updates only reports a newer version, and the Setup card is
+  Extra Courses, as on Linux (docs/LINUX-COURSES.md, not tried on a Mac yet).
 
 ## Credits
 

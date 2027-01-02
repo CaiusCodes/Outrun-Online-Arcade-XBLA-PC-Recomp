@@ -21,7 +21,8 @@ if($LASTEXITCODE -ne 0){throw 'Python interpreter was not found'}
   "-DCMAKE_INSTALL_PREFIX=$InstallDirectory" `
   -DCMAKE_EXPORT_NO_PACKAGE_REGISTRY=ON `
   "-DPYTHON_EXECUTABLE=$sdkPython" "-DPython3_EXECUTABLE=$sdkPython" `
-  -DREXGLUE_USE_D3D12=ON "-DREXGLUE_USE_VULKAN=$vulkanOption" -DREXGLUE_BUILD_TESTS=OFF
+  -DREXGLUE_USE_D3D12=ON "-DREXGLUE_USE_VULKAN=$vulkanOption" -DREXGLUE_BUILD_TESTS=OFF `
+  -DREXGLUE_OUTRUN_SPATIAL_FILTERS=ON  # Image Filter with the original renderer, as in the releases
 if($LASTEXITCODE -ne 0){throw 'SDK configure failed'}
 & cmake --build $build --config Release --parallel $Jobs
 if($LASTEXITCODE -ne 0){throw 'SDK build failed'}

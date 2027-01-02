@@ -1,6 +1,10 @@
 stb_dxt v1.13, stb_image v2.34 and stb_image_write v1.19 (https://github.com/nothings/stb), Sean Barrett, Rich
 Geldreich, Fabian Giesen and others: block compression of AI textures, PNG files of texture dumps and packs
-(Help & Options > Textures). Public domain (or MIT, at your choice):
+(Help & Options > Textures).
+stb_vorbis v1.25 (the same project, commit 033efa1bcb750136ac98e997d53833b758e0089b of 19 November 2026, unchanged;
+SHA-256 97a8febc738e6a29fafc8d8bc557c7f17ad3db7ba6544485f59395cc6008b764), Sean Barrett and others: plays the OGG music
+of the player's own copy of OutRun 2006: Coast 2 Coast.
+Public domain (or MIT, at your choice):
 
 This software is available under 2 licenses -- choose whichever you prefer.
 ------------------------------------------------------------------------------

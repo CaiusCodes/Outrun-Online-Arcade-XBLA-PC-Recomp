@@ -83,6 +83,13 @@ std::vector<std::string> Packs();
 // opens a folder in the system's file browser (made first)
 void OpenFolder(const std::filesystem::path& dir);
 
+// Dump all textures (texture_dump_all.h): the file name a dump of the texture gets (as Dump names it), a zlib stream
+// inflated (false if it is damaged), and one texture written as Dump writes it, into <name>.part first and then renamed,
+// so that a crash or a full disk never leaves a half file under the real name.
+std::string DumpFileName(uint64_t key, const Source& s, bool dds);
+bool Inflate(const uint8_t* data, size_t size, std::vector<uint8_t>& out);
+bool WriteDumpFile(const std::filesystem::path& path, const Source& s, bool dds);
+
 // counts for the log and tests
 struct Stats {
   uint32_t ai_made = 0, ai_loaded = 0, ai_failed = 0, pack_loaded = 0, dumped = 0;

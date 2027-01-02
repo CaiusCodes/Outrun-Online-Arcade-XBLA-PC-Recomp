@@ -109,7 +109,7 @@ add_executable(leaderboard_runtime_probe EXCLUDE_FROM_ALL tools/leaderboard_runt
 target_include_directories(leaderboard_runtime_probe PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(leaderboard_runtime_probe PRIVATE rex::runtime)
 
-add_executable(pc_menu_patch_probe EXCLUDE_FROM_ALL tools/pc_menu_patch_probe.cpp src/pc_menu_patch.cpp src/multiplayer_menu_patch.cpp src/frontend_patch.cpp)
+add_executable(pc_menu_patch_probe EXCLUDE_FROM_ALL tools/pc_menu_patch_probe.cpp src/pc_menu_patch.cpp src/multiplayer_menu_patch.cpp src/frontend_patch.cpp src/extra_menu.cpp)
 target_include_directories(pc_menu_patch_probe PRIVATE src)
 target_link_libraries(pc_menu_patch_probe PRIVATE rex::runtime)
 
@@ -119,10 +119,15 @@ target_include_directories(renderer_register_packet_test PRIVATE "${CMAKE_CURREN
 target_link_libraries(renderer_register_packet_test PRIVATE rex::runtime)
 
 if(BUILD_TESTING)
-    add_executable(keyboard_runtime_test tests/keyboard_runtime_test.cpp src/menu_pointer.cpp src/audio_diagnostics.cpp src/audio_pcm_capture.cpp)
+    add_executable(keyboard_runtime_test tests/keyboard_runtime_test.cpp src/input_bindings.cpp src/menu_pointer.cpp src/audio_diagnostics.cpp src/audio_pcm_capture.cpp)
     target_include_directories(keyboard_runtime_test PRIVATE src "${CMAKE_CURRENT_SOURCE_DIR}")
     target_link_libraries(keyboard_runtime_test PRIVATE rex::runtime)
     add_test(NAME keyboard_runtime_bindings COMMAND keyboard_runtime_test)
+    add_executable(log_writer_test tests/log_writer_test.cpp)
+    target_include_directories(log_writer_test PRIVATE src)
+    target_link_libraries(log_writer_test PRIVATE rex::runtime)
+    add_test(NAME log_writer_slow_drive COMMAND log_writer_test)
+    set_tests_properties(log_writer_slow_drive PROPERTIES TIMEOUT 30)
 endif()
 
 # Sources
@@ -138,6 +143,11 @@ set(OUTRUN_SOURCES
     src/audio_start_volume.cpp
     src/audio_voice_properties.cpp
     src/callout_hold.cpp
+    src/shader_compiler.cpp
+    src/extra_courses.cpp
+    src/extra_routes.cpp
+    src/extra_records.cpp
+    src/extra_voices.cpp
     src/voice_keep_confirm.cpp
     src/keyboard_context.cpp
     src/player_log.cpp
@@ -152,6 +162,7 @@ set(OUTRUN_SOURCES
     src/ui_font.cpp
     src/busy_panel.cpp
     src/restart_prompt.cpp
+    src/texture_dump_panel.cpp
     src/exit_game.cpp
     src/gpu_preference.cpp
     src/gpu_wait_hook.cpp
@@ -162,6 +173,7 @@ set(OUTRUN_SOURCES
     src/leaderboards.cpp
     src/pc_menu.cpp
     src/pc_menu_patch.cpp
+    src/extra_menu.cpp  # extra courses: main menu entries
     src/pc_settings_store.cpp
     src/local_session_search.cpp
     src/lan_discovery.cpp
@@ -170,6 +182,8 @@ set(OUTRUN_SOURCES
     src/multiplayer_settings.cpp
     src/multiplayer_ping.cpp
     src/test_capture.cpp
+    src/test_driver.cpp
+    src/test_sound.cpp
     src/audio_barrier.cpp
     src/file_trace.cpp
     src/boot_wait.cpp
@@ -182,6 +196,7 @@ set(OUTRUN_SOURCES
     src/bindings_prompt.cpp
     src/kenney_icons.cpp
     src/pad_icons.cpp
+    src/injected_input.cpp
     src/recomp_achievements.cpp
     src/hitch_recorder.cpp
     src/stage_preload.cpp
@@ -192,7 +207,7 @@ list(APPEND OUTRUN_SOURCES src/update_prompt.cpp)
 
 # The release version: the title screen (src/build_label.cpp), the build label
 # and the executable's file version (src/outrun.rc.in).
-set(OUTRUN_VERSION "0.9.5")
+set(OUTRUN_VERSION "0.9.6")
 # The file version is four numbers: X.Y[.Z] and a letter as the fourth (0.9.1 = 0,9,1,0; a letter suffix such as 0.9a = 0,9,0,1).
 string(REGEX MATCH "^([0-9]+)\.([0-9]+)(\.([0-9]+))?([a-z]?)" _or_v "${OUTRUN_VERSION}")
 set(_or_patch "${CMAKE_MATCH_4}")
@@ -331,6 +346,84 @@ if(EXISTS "${OUTRUN_RL_ACHIEVEMENTS_DIR}/lib/${_or_rl_libname}" AND
 else()
     message(WARNING "RecompLauncher achievements: no rl-achievements in ${OUTRUN_RL_ACHIEVEMENTS_DIR}; "
                     "building without (set OUTRUN_RL_ACHIEVEMENTS_DIR)")
+endif()
+
+# Extra music (src/extra_music.cpp): OutRun 2006: Coast 2 Coast's other tracks from the player's own copy. The OGG
+# decoder is stb_vorbis.c (https://github.com/nothings/stb, public domain or MIT); a build without that file offers none.
+# The original Xbox disc has them as WMA files, which Windows' own decoder plays; other systems offer none from an image.
+# OutRun 2's disc has ADX files, for every system.
+target_sources(outrun PRIVATE src/extra_music.cpp src/extra_music_adx.cpp src/extra_music_menu.cpp src/extra_music_radio.cpp
+               src/extra_music_stream.cpp src/extra_music_vorbis.cpp src/extra_music_wma.cpp src/radio_title_art.cpp)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/stb_vorbis.c")
+    set_property(SOURCE src/extra_music_vorbis.cpp APPEND PROPERTY COMPILE_DEFINITIONS OUTRUN_HAS_STB_VORBIS)
+    set_property(SOURCE src/extra_music_vorbis.cpp APPEND PROPERTY COMPILE_OPTIONS -w)  # (stb's own code)
+else()
+    message(WARNING "Extra music: no third_party/stb/stb_vorbis.c; building without an OGG decoder")
+endif()
+if(BUILD_TESTING)
+    add_executable(extra_music_test tests/extra_music_test.cpp src/extra_music_adx.cpp src/extra_music_menu.cpp
+                   src/extra_music_stream.cpp src/extra_music_vorbis.cpp src/extra_music_wma.cpp src/radio_title_art.cpp)
+    target_include_directories(extra_music_test PRIVATE src)
+    target_link_libraries(extra_music_test PRIVATE rex::runtime)
+    add_test(NAME extra_music COMMAND extra_music_test)
+    set_tests_properties(extra_music PROPERTIES TIMEOUT 60)
+    add_executable(extra_menu_texts_test tests/extra_menu_texts_test.cpp)
+    target_include_directories(extra_menu_texts_test PRIVATE src)
+    add_test(NAME extra_menu_texts COMMAND extra_menu_texts_test)
+    # The courses in reverse (src/extra_reverse.h)
+    add_executable(extra_reverse_test tests/extra_reverse_test.cpp)
+    target_include_directories(extra_reverse_test PRIVATE src)
+    add_test(NAME extra_reverse COMMAND extra_reverse_test)
+    add_executable(extra_voices_test tests/extra_voices_test.cpp)
+    target_include_directories(extra_voices_test PRIVATE src)
+    add_test(NAME extra_voices COMMAND extra_voices_test)
+    # (end of the courses in reverse)
+endif()
+
+# Extra courses from the player's own copies (src/courses, docs/LINUX-COURSES.md): the converter, and adding and removing
+# them. Windows Setup has its own (setup/portable); the Windows game program has none of this, but for test builds
+# (OUTRUN_COURSES_SCREEN=ON puts the in-game screen on the Setup card there too).
+find_package(Threads REQUIRED)
+add_library(outrun_courses STATIC EXCLUDE_FROM_ALL src/courses/command.cpp src/courses/convert.cpp src/courses/course_sets.cpp
+            src/courses/disc_image.cpp src/courses/files.cpp src/courses/find.cpp src/courses/install.cpp
+            src/courses/model_check.cpp src/courses/pc_model.cpp src/courses/screen.cpp src/courses/stage_files.cpp
+            src/courses/texts.cpp src/courses/xbox_model.cpp src/courses/zlib.cpp)
+target_include_directories(outrun_courses PUBLIC src)
+target_link_libraries(outrun_courses PUBLIC Threads::Threads)
+if(WIN32)
+    option(OUTRUN_COURSES_SCREEN "Test builds: the extra courses' in-game screen on Windows too" OFF)
+else()
+    set(OUTRUN_COURSES_SCREEN ON)
+    # The course commands (outrun --add-courses ...) come before the SDK's main, which is built under another name.
+    target_sources(outrun PRIVATE src/courses_main.cpp)
+    set_property(SOURCE "${REXGLUE_SHARE_DIR}/windowed_app_main_sdl.cpp" APPEND PROPERTY COMPILE_DEFINITIONS main=outrun_sdk_main)
+endif()
+if(OUTRUN_COURSES_SCREEN)
+    target_sources(outrun PRIVATE src/courses_prompt.cpp)
+    target_compile_definitions(outrun PRIVATE OUTRUN_COURSES_SCREEN=1)
+    target_link_libraries(outrun PRIVATE outrun_courses)
+endif()
+# The converter on its own, to compare it with Windows Setup's (tools/courses/compare.md). Not part of a release.
+add_executable(courses_tool EXCLUDE_FROM_ALL tools/courses/courses_tool.cpp)
+target_link_libraries(courses_tool PRIVATE outrun_courses)
+if(NOT MSVC)  # (no multiply-add in one step, which some processors round differently: the same files on every computer)
+    set_property(SOURCE src/courses/xbox_model.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+endif()
+if(BUILD_TESTING)
+    add_executable(courses_convert_test tests/courses_convert_test.cpp)
+    target_link_libraries(courses_convert_test PRIVATE outrun_courses)
+    add_test(NAME courses_convert COMMAND courses_convert_test "${CMAKE_CURRENT_BINARY_DIR}/courses-convert-test")
+    add_executable(courses_install_test tests/courses_install_test.cpp)
+    target_link_libraries(courses_install_test PRIVATE outrun_courses)
+    add_test(NAME courses_install COMMAND courses_install_test "${CMAKE_CURRENT_BINARY_DIR}/courses-install-test")
+    add_executable(courses_screen_test tests/courses_screen_test.cpp)
+    target_link_libraries(courses_screen_test PRIVATE outrun_courses)
+    add_test(NAME courses_screen COMMAND courses_screen_test "${CMAKE_CURRENT_BINARY_DIR}/courses-screen-test")
+    set_tests_properties(courses_convert courses_install courses_screen PROPERTIES TIMEOUT 300)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_FOUND)
+        add_test(NAME courses_texts COMMAND Python3::Interpreter "${CMAKE_CURRENT_SOURCE_DIR}/tools/courses/make_texts.py" --check)
+    endif()
 endif()
 
 # Title screen build label (src/build_label.cpp): version, commit count, hash and
@@ -524,7 +617,7 @@ endif()
 # (BSD-3; cmake/ncnn.cmake), on the GPU through Vulkan or on the CPU.
 if(OUTRUN_NATIVE_RENDERER)
     include(cmake/ncnn.cmake)
-    add_library(outrun_texture_packs STATIC src/texture_packs.cpp src/ai_upscale.cpp)
+    add_library(outrun_texture_packs STATIC src/texture_packs.cpp src/ai_upscale.cpp src/texture_dump_all.cpp)
     target_compile_features(outrun_texture_packs PRIVATE cxx_std_23)
     target_include_directories(outrun_texture_packs PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
     target_compile_definitions(outrun_texture_packs PRIVATE XXH_INLINE_ALL)
@@ -536,7 +629,7 @@ if(OUTRUN_NATIVE_RENDERER)
     target_link_libraries(outrun_native PRIVATE outrun_texture_packs)
     target_link_libraries(outrun PRIVATE outrun_texture_packs)
     if(BUILD_TESTING)  # the stand-alone checks (no game): keys, dumps, packs, AI made and cached
-        add_executable(texture_packs_test EXCLUDE_FROM_ALL tests/texture_packs_test.cpp src/texture_packs.cpp
+        add_executable(texture_packs_test EXCLUDE_FROM_ALL tests/texture_packs_test.cpp src/texture_packs.cpp src/texture_dump_all.cpp
                        src/ai_upscale.cpp)
         target_compile_definitions(texture_packs_test PRIVATE OUTRUN_TEXPACKS_STANDALONE XXH_INLINE_ALL)
         target_include_directories(texture_packs_test PRIVATE src)

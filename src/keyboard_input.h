@@ -205,10 +205,7 @@ class OutrunKeyboardInput : public InputDriver,
       }
     }
     for(const auto& click:ready) {
-      if(outrun::steam_keys::padPresses.Coincides(click.at)) {
-        outrun::steam_keys::NoteDropped(click.title || !click.click.back ? "left click" : "right click");
-        continue;
-      }
+      if(outrun::steam_keys::Drop(click.at,click.title || !click.click.back ? "left click" : "right click"))continue;
       if(click.title)pulse_.Press(0x0010,now);
       else outrun::pointer::Push(click.click);
     }

@@ -1,5 +1,9 @@
 // Stand-alone checks of src/texture_packs.cpp and src/ai_upscale.cpp (no game, no renderer):
 //   texture_packs_test <work dir> [cpu]
+//   texture_packs_test <work dir> dump-all <resources> [dds] [keys.txt]: Dump all textures (texture_dump_all.cpp) on the
+//     game files in <resources>\assets and \extra into <work dir>\textures\dumps, twice (the second writes nothing),
+//     and the file name of every unique texture into keys.txt (to compare with tools/texture_keys.py and a dump made
+//     while playing).
 // keys, dumps (PNG and DDS), a hand-edited dump replacing its texture, a pack folder added while running, AI 2x and
 // 4x made and then loaded from the cache, keep-original, a pack image winning over AI, live switching.
 #include <chrono>
@@ -9,7 +13,11 @@
 #include <fstream>
 #include <thread>
 
+#include <set>
+#include <string>
+
 #include "ai_upscale.h"
+#include "texture_dump_all.h"
 #include "texture_packs.h"
 
 namespace tp = outrun::texture_packs;
@@ -43,8 +51,73 @@ tp::Lookup Wait(uint64_t key, tp::Image& out, tp::Settings s, int ms = 60000) {
   }
 }
 
+namespace dump_all = outrun::texture_dump_all;
+dump_all::Progress RunDump(const fs::path& resources, bool dds) {
+  CHECK(dump_all::Toggle(resources, dds));
+  while (dump_all::Running()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  return dump_all::Get();
+}
+int DumpAll(const fs::path& work, const fs::path& game, bool dds, const char* keys_path) {
+  // <game> stands for the game's resources folder: the dump reads <game>\assets and \extra (links to a copy's are fine)
+  // and writes <game>\textures\dumps, which the cancel check at the end empties again.
+  const fs::path dumps = game / "textures" / "dumps";
+  std::set<std::string> names, all;
+  size_t keyed = 0;
+  for (const auto& [path, kind] : dump_all::ListFiles(game))
+    dump_all::ReadFile(path, kind, [&](dump_all::Found& f) {
+      keyed++;
+      names.insert(tp::DumpFileName(f.key, f.source, dds));
+    });
+  std::printf("files %zu, keyed records %zu, unique textures %zu\n", dump_all::ListFiles(game).size(), keyed, names.size());
+  if (keys_path) {
+    std::ofstream out(keys_path);
+    for (const auto& n : names) out << n << '\n';
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  auto p = RunDump(game, dds);
+  const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  std::printf("first run: state %d, records %u / %u, new %u, existing %u, %.1f s\n", int(p.state), p.checked, p.total,
+              p.written, p.existing, secs);
+  CHECK(p.state == dump_all::State::Done);
+  CHECK(p.checked == p.total);
+  size_t parts = 0, files = 0;
+  uint64_t bytes = 0;
+  for (const auto& e : fs::directory_iterator(dumps)) {
+    files++;
+    bytes += e.file_size();
+    if (e.path().extension() == ".part") parts++;
+    if (e.path().extension() != ".part" && !names.count(e.path().filename().string()))
+      std::printf("not a listed name: %s\n", e.path().filename().string().c_str());
+  }
+  std::printf("in dumps: %zu files, %zu .part, %.1f MB\n", files, parts, double(bytes) / (1 << 20));
+  CHECK(parts == 0);
+  CHECK(p.written + p.existing == names.size());
+  p = RunDump(game, dds);
+  std::printf("second run: new %u, existing %u\n", p.written, p.existing);
+  CHECK(p.state == dump_all::State::Done && p.written == 0 && p.existing == names.size());
+  // cancel: a started dump stops when asked
+  fs::remove_all(dumps);
+  CHECK(dump_all::Toggle(game, dds));
+  for (int i = 0; i < 1200 && dump_all::Running() && dump_all::Get().written < 50; i++)  // (cancel while writing)
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  CHECK(!dump_all::Toggle(game, dds));  // (running: this cancels)
+  while (dump_all::Running()) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  p = dump_all::Get();
+  std::printf("cancelled run: state %d, new %u\n", int(p.state), p.written);
+  CHECK(p.state == dump_all::State::Cancelled && p.written > 0);
+  size_t left = 0;
+  for (const auto& e : fs::directory_iterator(dumps)) left += e.path().extension() == ".part";
+  CHECK(left == 0);  // (only whole files)
+  dump_all::Shutdown();
+  (void)work;
+  std::printf(g_fail ? "%d FAILED\n" : "all passed\n", g_fail);
+  return g_fail ? 1 : 0;
+}
+
 int main(int argc, char** argv) {
   fs::path root = argc > 1 ? fs::path(argv[1]) : fs::path("tp-work");
+  if (argc > 3 && std::strcmp(argv[2], "dump-all") == 0)
+    return DumpAll(root, argv[3], argc > 4 && std::strcmp(argv[4], "dds") == 0, argc > 5 ? argv[5] : nullptr);
   if (argc > 2 && std::strcmp(argv[2], "cpu") == 0) outrun::ai_upscale::ForceCpu(true);
   fs::remove_all(root);
   fs::create_directories(root);

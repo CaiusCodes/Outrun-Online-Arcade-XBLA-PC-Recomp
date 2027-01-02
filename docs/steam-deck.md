@@ -11,4 +11,6 @@ The Steam Deck's controls work like a controller, with Steam Deck button icons i
 
 **Steam Deck OLED:** the game runs at 60 FPS. For the smoothest motion, set the refresh rate to 60 Hz in the performance overlay (**... button → Performance → Refresh Rate**).
 
+**Extra courses and songs:** in the game, choose **Help & Options → Extra Courses**. Put your copy in the home folder or Downloads in Desktop Mode first. See [Extra courses](EXTRA-COURSES.md).
+
 To import the game again, run `OutRun Online Arcade.sh --setup` in Desktop Mode.

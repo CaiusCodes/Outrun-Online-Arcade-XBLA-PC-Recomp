@@ -76,6 +76,11 @@ int main(){
   Push({910,343,false});if(Input(vm,base,0)!=0x100)return 14;
   Clear();RegisterScript(script,0xBF7B11E0);REX_STORE_U32(values+8,0);Push({780,315,false});
   if(Input(vm,base,0)!=8)return 17;REX_STORE_U32(values+8,1);if(Input(vm,base,0)!=0)return 18;Sleep(270);if(Input(vm,base,0)!=0x100)return 19;
+  // The car setting and Normal or Reverse: the same box. Beside the cards a click does nothing.
+  Clear();RegisterScript(script,0xE6BC369C);REX_STORE_U32(values+8,0);Push({780,315,false});
+  if(Input(vm,base,0)!=8)return 22;REX_STORE_U32(values+8,1);if(Input(vm,base,0)!=0)return 23;Sleep(270);if(Input(vm,base,0)!=0x100)return 24;
+  Push({500,315,false});if(Input(vm,base,0)!=4)return 25;Clear();Push({640,560,false});if(Input(vm,base,0)!=0)return 26;
+  Push({640,560,true});if(Input(vm,base,0)!=0x200)return 27;
   // Recorded live Pause VM: native47 PC317, top11, highlight slot6,
   // active list slot7; its field1 is the displayed row array.
   Clear();RegisterScript(script,0x0D4B66A5);REX_STORE_U32(vm+4,script+0x317);REX_STORE_U16(vm+22,11);

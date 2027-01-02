@@ -2,6 +2,7 @@
 #include <rex/hook.h>
 #include "audio_diagnostics.h"
 #include "audio_pcm_capture.h"
+#include "test_sound.h"
 #include "audio_loop_suppression.h"
 #include "audio_engine_attack.h"
 #include "audio_notification_isolation.h"
@@ -58,5 +59,6 @@ REX_HOOK_RAW(__imp__XAudioSubmitRenderDriverFrame) {
   // Snapshot before the original call may mutate registers. The memory buffer
   // is the same validated contract the original SDK reads (no new guest pointers).
   outrun::diagnostics::CapturePCM(driver,address,base);
+  outrun::test_sound::Record(driver,address,base);
   original(ctx,base);
 }

@@ -34,7 +34,8 @@ foreach($module in $modules) {
  if($actual -ne $expected){throw "Dependency pin mismatch: $module"}
 }
 if(-not $SkipPatches){
- & python (Join-Path $root 'tools/Apply-SdkPatches.py') $Destination
+ # The two after the common ones are in the released Windows runtime too (sound start and stereo sound, patches/README.md).
+ & python (Join-Path $root 'tools/Apply-SdkPatches.py') $Destination --also xma-start-latency.patch stereo-downmix.patch
  if($LASTEXITCODE -ne 0){throw 'SDK patch validation failed; existing source edits were preserved.'}
  # Windows may check cabextract/mspack symlinks out as path-only text files.
  # Validate both the CMake selection and its real source/header files.

@@ -35,7 +35,8 @@ classic Xenos renderer stays the fallback (`gpu_native = false`).
   updater): download, GitHub's SHA-256, unpack, replace only the program files
   (never assets, userdata or the player's settings), commit marker so a cut-off
   install is put back at the next start, then the game starts again. Setup is
-  Windows-only (the card says to use --setup). The restart prompt relaunches
+  Windows-only; its card is Extra Courses here (docs/LINUX-COURSES.md). To import the
+  game files again: "OutRun Online Arcade.sh" --setup. The restart prompt relaunches
   with posix_spawn.
 - One SDL: the installed `rex::runtime` target hands the static libSDL3.a to
   the executable too, which gave the game a second, uninitialised SDL. The
@@ -46,10 +47,10 @@ classic Xenos renderer stays the fallback (`gpu_native = false`).
 
 The scripts are in tools/linux. They expect the sources under `~/outrun`:
 
-1. SDK: `rexglue-sdk` = upstream v0.9.0 (3eb9b51) with submodules, plus OutRun's
-   SDK working tree as one patch (`git diff HEAD --binary` of
-   out/dependencies/rexglue-sdk, the FFmpeg submodule's diff separately) and
-   `patches/sdk-linux.patch`, then `patches/xma-start-latency.patch` and `patches/sdk-deck-freeze.patch`, then (0.9.2) `patches/sdk-thread-start.patch`, `patches/sdk-timer-queue-linux.patch` and `patches/sdk-procmap-query.patch`. `build-sdk.sh`:
+1. SDK: `rexglue-sdk` = upstream v0.9.0 (3eb9b51) with submodules. OutRun's patches go on it in this order:
+   `python3 tools/Apply-SdkPatches.py ~/outrun/rexglue-sdk` (those that every system has), then in the SDK's folder with
+   `git apply`: `sdk-linux`, `xma-start-latency`, `sdk-deck-freeze`, `sdk-thread-start`, `sdk-timer-queue-linux`,
+   `sdk-procmap-query` and `stereo-downmix` (each `patches/<name>.patch`). `build-sdk.sh`:
    Ninja, Release, clang-20/lld-20, `-march=x86-64-v2` (SSE4.2 + POPCNT, no AVX: runs on pre-Haswell
    CPUs, GitHub issue #4; `MARCH=x86-64-v3` for the old flags), `REXGLUE_USE_VULKAN=ON`,
    `REXGLUE_OUTRUN_SPATIAL_FILTERS=ON`, `-ffile-prefix-map`, installed to `~/outrun/sdk-install`.

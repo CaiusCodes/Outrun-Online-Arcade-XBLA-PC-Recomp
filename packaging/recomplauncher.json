@@ -47,6 +47,7 @@
         "outrun_vehicle_detail": "0",
         "outrun_bloom": "true",
         "outrun_car_shadows": "0",
+        "outrun_sun_highlights": "0",
         "gpu_native": "true",
         "gpu": "\"auto\""
       }
@@ -240,6 +241,15 @@
         { "label": "Ultra", "set": { "outrun_car_shadows": "2" } }
       ],
       "defaults": { "outrun_car_shadows": "0" }
+    },
+    {
+      "id": "sun_highlights", "label": "Sun highlights",
+      "help": "The sun's shine on cars, wheels and chrome. Off is the original game's look.",
+      "choices": [
+        { "label": "Off", "set": { "outrun_sun_highlights": "0" } },
+        { "label": "On", "set": { "outrun_sun_highlights": "1" } }
+      ],
+      "defaults": { "outrun_sun_highlights": "0" }
     },
     {
       "id": "frame_rate", "label": "Frame rate",

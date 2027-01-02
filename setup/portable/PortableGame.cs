@@ -14,18 +14,21 @@ namespace Outrun.Setup {
     internal sealed class ImportedFile { public string path; public long bytes; }
     internal sealed class ImportManifest {
         public int schema=1,assetPatchVersion=0;
-        public string titleId="58410968",revision="0.0.1.5",runtimePatchVersion="20261013-native-mouse",xexSha256=GameValidation.XexSha256;
+        public string titleId="58410968",revision="0.0.1.5",runtimePatchVersion=PortableGame.Version(),xexSha256=GameValidation.XexSha256;
         public List<ImportedFile> files=new List<ImportedFile>();
     }
-    internal sealed class ImportMove {public string source,target,backup;public bool existed;}
+    internal sealed class ImportMove {public string source,target,backup;public bool existed;}  // source null: target is taken away
     internal sealed class ImportJournal {public string stage;public bool committed;public List<ImportMove> moves=new List<ImportMove>();}
     // Journal/staging approach adapted from the project-owned BBR launcher.
     // OutRun retains its own package validation, artwork and runtime patches.
     internal sealed class PortableGame {
+        // This launcher's own version (AssemblyInfo.cs): 0.9.6, or 0.9.6a. The card shows it, and an import notes it (only for information).
+        internal static string Version(){var v=typeof(PortableGame).Assembly.GetName().Version;return v.Major+"."+v.Minor+"."+v.Build+(v.Revision>0?((char)('a'+v.Revision-1)).ToString():"");}
         internal readonly string Root,Resources,Assets;
         readonly JavaScriptSerializer json=new JavaScriptSerializer();
 #if OUTRUN_PORTABLE_TESTS
         internal Action<int> AfterMoveForTest;
+        internal bool ReadyForTest;  // (ExtraCoursesTests: no game files)
 #endif
         [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]static extern bool MoveFileEx(string a,string b,uint flags);
         internal PortableGame(string root) {
@@ -37,7 +40,17 @@ namespace Outrun.Setup {
         string JournalPath {get{return Path.Combine(Resources,".import-journal.json");}}
         static bool Exists(string p){return File.Exists(p)||Directory.Exists(p);}
         static void Move(string a,string b){Directory.CreateDirectory(Path.GetDirectoryName(b));if(Directory.Exists(a))Directory.Move(a,b);else File.Move(a,b);}
-        static void Remove(string p){Paths.CheckParents(p);if(Directory.Exists(p))Directory.Delete(p,true);else if(File.Exists(p))File.Delete(p);}
+        static void Remove(string p){Paths.CheckParents(p);if(Directory.Exists(p)){Writable(p);Directory.Delete(p,true);}else if(File.Exists(p)){File.SetAttributes(p,FileAttributes.Normal);File.Delete(p);}}
+        // (Windows doesn't delete a read-only file. What a link leads to is left alone.)
+        static void Writable(string folder) {
+            foreach(string p in Directory.GetFiles(folder))if((File.GetAttributes(p)&FileAttributes.ReadOnly)!=0)File.SetAttributes(p,FileAttributes.Normal);
+            foreach(string p in Directory.GetDirectories(folder)) {
+                var kind=File.GetAttributes(p);if((kind&FileAttributes.ReparsePoint)!=0)continue;
+                if((kind&FileAttributes.ReadOnly)!=0)File.SetAttributes(p,kind&~FileAttributes.ReadOnly);Writable(p);
+            }
+        }
+        // A staging folder without a journal is only waste: one that can't be deleted now goes at a later start (Recover).
+        static void RemoveStage(string stage){try{Remove(stage);}catch(IOException){}catch(UnauthorizedAccessException){}}
         internal void WriteJson(string path,object value) {
             string temp=path+".tmp-"+Guid.NewGuid().ToString("N");Paths.CheckParents(path);
             try {
@@ -51,6 +64,9 @@ namespace Outrun.Setup {
         internal bool Ready() {
             try {
                 if(File.Exists(JournalPath))return false;
+#if OUTRUN_PORTABLE_TESTS
+                if(ReadyForTest)return true;
+#endif
                 var m=json.Deserialize<ImportManifest>(File.ReadAllText(ManifestPath));
                 if(m==null||m.schema!=1||m.titleId!="58410968"||m.revision!="0.0.1.5"||m.xexSha256!=GameValidation.XexSha256||m.assetPatchVersion!=0||m.files==null||m.files.Count==0)return false;
                 if(!m.files.Any(f=>f.path=="default.xex"))return false;
@@ -95,35 +111,38 @@ namespace Outrun.Setup {
             if(replacements.ContainsKey("outrun.toml")||File.Exists(Path.Combine(Resources,"outrun.toml")))return;
             string file=Path.Combine(stage,"config.toml");File.Copy(Path.Combine(Resources,"defaults.toml"),file);replacements.Add("outrun.toml",file);
         }
-        void Commit(string stage,Dictionary<string,string> replacements,CancellationToken cancel) {
+        // Puts the staged `replacements` (target -> staged file or folder) in place and takes `removals` away, all or
+        // nothing: the journal undoes a commit that was cut off (Recover).
+        void Commit(string stage,Dictionary<string,string> replacements,CancellationToken cancel,IEnumerable<string> removals=null) {
             var journal=new ImportJournal{stage=Path.GetFileName(stage)};int i=0;
             foreach(var pair in replacements)journal.moves.Add(new ImportMove{source=pair.Value.Substring(stage.Length+1),target=pair.Key,backup="backup/"+(i++),existed=Exists(Paths.Child(Resources,pair.Key))});
+            if(removals!=null)foreach(string name in removals)if(Exists(Paths.Child(Resources,name)))journal.moves.Add(new ImportMove{target=name,backup="backup/"+(i++),existed=true});
             cancel.ThrowIfCancellationRequested();WriteJson(JournalPath,journal);
             // Cancellation ends here: finish or recover this short durable commit.
             try {i=0;foreach(var op in journal.moves) {
-                string target=Paths.Child(Resources,op.target),source=Paths.Child(stage,op.source),backup=Paths.Child(stage,op.backup);
-                if(op.existed)Move(target,backup);Move(source,target);
+                string target=Paths.Child(Resources,op.target),backup=Paths.Child(stage,op.backup);
+                if(op.existed)Move(target,backup);if(op.source!=null)Move(Paths.Child(stage,op.source),target);
 #if OUTRUN_PORTABLE_TESTS
                 if(AfterMoveForTest!=null)AfterMoveForTest(++i);
 #endif
             }journal.committed=true;WriteJson(JournalPath,journal);}catch{RecoverLocked();throw;}
             RecoverLocked();
         }
-        bool AllowedTarget(string name){return new[]{"assets","userdata","cache","logs","outrun.toml","pc-settings.toml","multiplayer-settings.toml","wheel.toml","input-bindings.toml","textures","screenshots","import-manifest.json"}.Contains(name)||Regex.IsMatch(name,@"^outrun\.toml\.before-lan-[A-Za-z0-9-]+\.bak$");}
+        bool AllowedTarget(string name){return new[]{"assets","userdata","cache","logs","outrun.toml","pc-settings.toml","multiplayer-settings.toml","wheel.toml","input-bindings.toml","textures","screenshots","import-manifest.json","extra"}.Contains(name)||Regex.IsMatch(name,@"^extra/(Stage/[A-Z0-9]+(_R)?|Scripts/csc_data_[a-z]+\.bin|[a-z0-9]+(-reverse)?-manifest\.txt)\z")||Regex.IsMatch(name,@"^outrun\.toml\.before-lan-[A-Za-z0-9-]+\.bak$");}
         void RecoverLocked() {
             if(!File.Exists(JournalPath))return;var j=json.Deserialize<ImportJournal>(File.ReadAllText(JournalPath));Guid id;
             if(j==null||j.stage==null||j.stage.Length!=40||!j.stage.StartsWith(".import-")||!Guid.TryParseExact(j.stage.Substring(8),"N",out id)||j.moves==null)throw new IOException("Invalid import journal. Keep resources intact and report the error.");
             string stage=Paths.Child(Resources,j.stage);
-            foreach(var op in j.moves){if(!AllowedTarget(op.target))throw new IOException("Invalid journal target.");Paths.Child(Resources,op.target);Paths.Child(stage,op.source);Paths.Child(stage,op.backup);}
+            foreach(var op in j.moves){if(!AllowedTarget(op.target))throw new IOException("Invalid journal target.");Paths.Child(Resources,op.target);if(op.source!=null)Paths.Child(stage,op.source);Paths.Child(stage,op.backup);}
             if(!j.committed)foreach(var op in j.moves.AsEnumerable().Reverse()) {
-                string target=Paths.Child(Resources,op.target),source=Paths.Child(stage,op.source),backup=Paths.Child(stage,op.backup);
-                if(Exists(backup)){if(Exists(target))Remove(target);Move(backup,target);}else if(!op.existed&&!Exists(source)&&Exists(target))Remove(target);
+                string target=Paths.Child(Resources,op.target),backup=Paths.Child(stage,op.backup);
+                if(Exists(backup)){if(Exists(target))Remove(target);Move(backup,target);}else if(!op.existed&&op.source!=null&&!Exists(Paths.Child(stage,op.source))&&Exists(target))Remove(target);
             }
-            if(Directory.Exists(stage))Remove(stage);File.Delete(JournalPath);
+            File.Delete(JournalPath);RemoveStage(stage);
         }
-        internal void Recover(){using(Lock()){RecoverLocked();foreach(string p in Directory.GetDirectories(Resources,".import-*")){Guid id;string n=Path.GetFileName(p);if(n.Length==40&&Guid.TryParseExact(n.Substring(8),"N",out id))Remove(p);}}}
+        internal void Recover(){using(Lock()){RecoverLocked();foreach(string p in Directory.GetDirectories(Resources,".import-*")){Guid id;string n=Path.GetFileName(p);if(n.Length==40&&Guid.TryParseExact(n.Substring(8),"N",out id))RemoveStage(p);}}}
         internal void CheckNotRunning() {
-            foreach(var p in Process.GetProcessesByName("outrun"))using(p){try{if(String.Equals(Path.GetDirectoryName(p.MainModule.FileName),Resources,StringComparison.OrdinalIgnoreCase))throw new IOException("Close this OutRun copy before changing game files.");}catch(System.ComponentModel.Win32Exception){throw new IOException("Close OutRun before importing or changing settings.");}}
+            foreach(var p in Process.GetProcessesByName("outrun"))using(p){try{if(String.Equals(Path.GetDirectoryName(p.MainModule.FileName),Resources,StringComparison.OrdinalIgnoreCase))throw new IOException(ExtraTexts.Say("Close this OutRun copy before changing game files."));}catch(System.ComponentModel.Win32Exception){throw new IOException(ExtraTexts.Say("Close OutRun before importing or changing settings."));}}
         }
         internal void Import(string packagePath,Action<int,string> report,CancellationToken cancel) {
             using(Lock()) {
@@ -134,7 +153,7 @@ namespace Outrun.Setup {
                     using(var package=new StfsPackage(packagePath,false))package.Extract(data,(p,s)=>report(p*90/100,"Importing game files"),cancel);
                     GameValidation.Check(data);replacements.Add("assets",data);FreshConfig(stage,replacements);AddManifest(stage,data,replacements);
                     report(95,"Finishing import…");Commit(stage,replacements,cancel);report(100,"Ready to play.");
-                }finally{if(!File.Exists(JournalPath)&&Directory.Exists(stage))Remove(stage);}
+                }finally{if(!File.Exists(JournalPath))RemoveStage(stage);}
             }
         }
         internal string LegacyResources(string folder) {
@@ -152,8 +171,9 @@ namespace Outrun.Setup {
                 try {
                     var replacements=new Dictionary<string,string>();string data=Path.Combine(stage,"assets");report(5,"Copying existing game files…");
                     CopyTree(Path.Combine(source,"assets"),data,cancel);GameValidation.Check(data);replacements.Add("assets",data);
-                    // (player files: Button Mapping, texture packs and the AI cache, screenshots too)
-                    var names=new List<string>{"userdata","cache","logs","outrun.toml","pc-settings.toml","multiplayer-settings.toml","wheel.toml","input-bindings.toml","textures","screenshots"};
+                    // (player files: Button Mapping, texture packs and the AI cache, screenshots too, and the
+                    // courses imported from the player's own copies of other games: extra)
+                    var names=new List<string>{"userdata","cache","logs","outrun.toml","pc-settings.toml","multiplayer-settings.toml","wheel.toml","input-bindings.toml","textures","screenshots","extra"};
                     names.AddRange(Directory.GetFiles(source,"outrun.toml.before-lan-*.bak").Select(Path.GetFileName));
                     foreach(string name in names) {
                         string old=Path.Combine(source,name),dest=Path.Combine(Resources,name),copy=Path.Combine(stage,name);
@@ -161,7 +181,7 @@ namespace Outrun.Setup {
                         if(Directory.Exists(old))CopyTree(old,copy,cancel);else File.Copy(old,copy,false);replacements.Add(name,copy);
                     }
                     FreshConfig(stage,replacements);AddManifest(stage,data,replacements);report(95,"Finishing migration…");Commit(stage,replacements,cancel);report(100,"Ready to play. Old installation preserved.");
-                }finally{if(!File.Exists(JournalPath)&&Directory.Exists(stage))Remove(stage);}
+                }finally{if(!File.Exists(JournalPath))RemoveStage(stage);}
             }
         }
         internal void ApplyExtras(bool fullscreen,bool shortcut,string desktop=null) {
@@ -207,7 +227,7 @@ namespace Outrun.Setup {
                     string f=Path.Combine(stage,"pc.toml");File.WriteAllText(f,FullscreenLine.Replace(settings,line),new UTF8Encoding(false));replacements.Add("pc-settings.toml",f);
                 }
                 Commit(stage,replacements,CancellationToken.None);
-            }finally{if(!File.Exists(JournalPath)&&Directory.Exists(stage))Remove(stage);}
+            }finally{if(!File.Exists(JournalPath))RemoveStage(stage);}
         }
         // A new resources\pc-settings.toml: the game's own first line and defaults (src/pc_settings_store.cpp).
         // (Without that first line a Direct3D 12 pick reads as an old file's default and is ignored.)
@@ -215,6 +235,8 @@ namespace Outrun.Setup {
             "outrun_window_resolution = 0\noutrun_present_filter = 0\noutrun_aspect = 0\ngpu_native_texture_filtering = 0\n"+
             "gpu_native_msaa = 4\ncolor_saturation = 1.0\ncolor_contrast = 1.0\ncolor_black_level = 0.0\noutrun_hud = 0\noutrun_frame_rate = 60\n"+
             "outrun_hud_position = 0\noutrun_reflections = 0\n";
+        // A new pc-settings.toml keeps the display mode outrun.toml has (its own fullscreen line wins from then on).
+        string NewSettings(){return Fullscreen?FullscreenLine.Replace(NewDisplaySettings,"fullscreen = true"):NewDisplaySettings;}
         // Game language: the Xbox 360 language id the game reads at boot (the SDK's user_language,
         // saved in pc-settings.toml). The game's files hold these five; English is the default, as on a
         // console set to English. No line means English, so English removes the line.
@@ -236,14 +258,14 @@ namespace Outrun.Setup {
             using(Lock()) {
                 CheckNotRunning();RecoverLocked();if(!Ready())throw new IOException("Import the game before choosing its language.");
                 string pc=Path.Combine(Resources,"pc-settings.toml");
-                string text=File.Exists(pc)?File.ReadAllText(pc):NewDisplaySettings;
+                string text=File.Exists(pc)?File.ReadAllText(pc):NewSettings();
                 if(LanguageLine.Matches(text).Count>1)throw new IOException("Duplicate language setting in pc-settings.toml.");
                 text=LanguageLine.Replace(text,"");
                 if(id!=1)text=(text.Length==0||text.EndsWith("\n")?text:text+"\n")+"user_language = "+id+"\n";
                 string stage=NewStage();try {
                     string f=Path.Combine(stage,"pc.toml");File.WriteAllText(f,text,new UTF8Encoding(false));
                     Commit(stage,new Dictionary<string,string>{{"pc-settings.toml",f}},CancellationToken.None);
-                }finally{if(!File.Exists(JournalPath)&&Directory.Exists(stage))Remove(stage);}
+                }finally{if(!File.Exists(JournalPath))RemoveStage(stage);}
             }
         }
         // Steering wheel (src/wheel_input.h): "outrun_wheel = true" in pc-settings.toml turns it on; off
@@ -264,15 +286,140 @@ namespace Outrun.Setup {
             using(Lock()) {
                 CheckNotRunning();RecoverLocked();if(!Ready())throw new IOException("Import the game before turning on the steering wheel.");
                 string pc=Path.Combine(Resources,"pc-settings.toml");
-                string text=File.Exists(pc)?File.ReadAllText(pc):NewDisplaySettings;
+                string text=File.Exists(pc)?File.ReadAllText(pc):NewSettings();
                 if(WheelLine.Matches(text).Count>1)throw new IOException("Duplicate steering wheel setting in pc-settings.toml.");
                 text=WheelLine.Replace(text,"");
                 if(on)text=(text.Length==0||text.EndsWith("\n")?text:text+"\n")+"outrun_wheel = true\n";
                 string stage=NewStage();try {
                     string f=Path.Combine(stage,"pc.toml");File.WriteAllText(f,text,new UTF8Encoding(false));
                     Commit(stage,new Dictionary<string,string>{{"pc-settings.toml",f}},CancellationToken.None);
-                }finally{if(!File.Exists(JournalPath)&&Directory.Exists(stage))Remove(stage);}
+                }finally{if(!File.Exists(JournalPath))RemoveStage(stage);}
             }
+        }
+        // Extra courses (GitHub issues #10 and #8, docs/EXTRA-COURSES.md), converted from the player's own copies of
+        // other games into resources\extra, each set with its own manifest (Or2Converter.cs, ExtraSet; the game checks
+        // it in src/extra_courses.cpp and extra_routes.cpp):
+        //   the 15 OutRun 2 stages, from OutRun 2006: Coast 2 Coast: the folder of the PC edition, or a disc image of the
+        //   original Xbox edition. One at a time: adding from the other one replaces them. With them, in two sets of their own,
+        //   the same stages and the game's own 15 in reverse; a copy that doesn't have those still has the others;
+        //   Scud Race and Daytona, from a disc image of OutRun 2 for the original Xbox.
+        // The player's copies are remembered as extra_c2c_folder (folder or image) and extra_or2_image in pc-settings.toml (TOML strings;
+        // src/pc_settings_store.cpp). resources\extra is player data: kept by updates (Updater.cs) and copied by migration.
+        internal string ExtraPath {get{return Path.Combine(Resources,"extra");}}
+        const string C2cFolder="extra_c2c_folder",Or2Image="extra_or2_image";
+        internal static readonly ExtraSet[] C2cSets={ExtraSet.OutRun2,ExtraSet.OutRun2Reverse,ExtraSet.OriginalReverse},XboxSets={ExtraSet.ScudRace,ExtraSet.Daytona};
+        // Files listed by intact manifests; -1 when one is missing or doesn't match the files.
+        int SetsInstalled(ExtraSet[] sets){int files=0;foreach(var set in sets){int n=set.CheckInstalled(ExtraPath);if(n<0)return -1;files+=n;}return files;}
+        // (The courses in reverse only count when they are there: an import before them goes on as it was.)
+        internal int ExtraCoursesInstalled(){int files=ExtraSet.OutRun2.CheckInstalled(ExtraPath);return files<0?-1:files+C2cSets.Skip(1).Sum(s=>Math.Max(0,s.CheckInstalled(ExtraPath)));}
+        internal const string AddAgain="Add your copy again to get the courses in reverse.";
+        // What to say while the OutRun 2 courses are there without all in reverse; null when nothing is missing.
+        internal string ReverseMissing() {
+            if(C2cSets.All(s=>s.CheckInstalled(ExtraPath)>=0))return null;
+            string copy=ExtraC2cFolder,problem=null;
+            if(copy!=null&&(File.Exists(copy)||Directory.Exists(copy))&&Or2Courses.CheckSource(copy)==null)Or2Courses.ReverseIn(copy,out problem);
+            return problem??ExtraTexts.Say(AddAgain);
+        }
+        internal int XboxCoursesInstalled(){return SetsInstalled(XboxSets);}
+        // Whether anything of the sets is there, complete or not (so Remove can take it away).
+        bool SetsPresent(ExtraSet[] sets){return sets.SelectMany(s=>s.Parts).Any(p=>Exists(Path.Combine(ExtraPath,p.Replace('/','\\'))));}
+        internal bool ExtraCoursesPresent(){return SetsPresent(C2cSets);}
+        internal bool XboxCoursesPresent(){return SetsPresent(XboxSets);}
+        internal string ExtraC2cFolder {get{return SavedPlace(C2cFolder);}}
+        internal string ExtraOr2Image {get{return SavedPlace(Or2Image);}}
+        static Regex PlaceLine(string key){return new Regex(@"(?m)^[ \t]*"+key+@"[ \t]*=[^\r\n]*(\r?\n|$)");}
+        string SavedPlace(string key) {
+            try {
+                string pc=Path.Combine(Resources,"pc-settings.toml");
+                if(File.Exists(pc)) {
+                    var m=PlaceLine(key).Match(File.ReadAllText(pc));
+                    if(m.Success) {
+                        string v=m.Value.Substring(m.Value.IndexOf('=')+1).Trim();
+                        if(v.Length>2&&v[0]=='"'&&v[v.Length-1]=='"')return v.Substring(1,v.Length-2).Replace("\\\\","\\");
+                    }
+                }
+            }catch(IOException){}catch(UnauthorizedAccessException){}
+            return null;
+        }
+        // The game takes paths of up to 1024 bytes (src/pc_settings_store.cpp, PathValue).
+        internal static void CheckExtraFolderValue(string path) {
+            if(Encoding.UTF8.GetByteCount(path)>1024)throw new IOException(ExtraTexts.Say("This folder's path is too long. Move Coast 2 Coast to a shorter path."));
+        }
+        internal static void CheckExtraImageValue(string path) {
+            if(Encoding.UTF8.GetByteCount(path)>1024)throw new IOException(ExtraTexts.Say("This file's path is too long. Move the disc image to a shorter path."));
+        }
+        internal static void CheckExtraPlace(string path){if(File.Exists(path))CheckExtraImageValue(path);else CheckExtraFolderValue(path);}
+        // pc-settings.toml as it will be with `place` as its `key` (null: without that line), in `stage`.
+        string StagePlace(string stage,string key,string place) {
+            string pc=Path.Combine(Resources,"pc-settings.toml");
+            string text=File.Exists(pc)?File.ReadAllText(pc):NewSettings();
+            text=PlaceLine(key).Replace(text,"");
+            if(place!=null)text=(text.Length==0||text.EndsWith("\n")?text:text+"\n")+key+" = \""+place.Replace("\\","\\\\")+"\"\n";
+            string f=Path.Combine(stage,"pc.toml");File.WriteAllText(f,text,new UTF8Encoding(false));return f;
+        }
+        // Converts the player's C2C stages and swaps them in with extra_c2c_folder. Sets this copy doesn't have whole are taken away: what
+        // is there always comes from one copy.
+        internal Or2ConvertResult ImportExtraCourses(string source,Action<int,string> report,CancellationToken cancel) {
+            using(Lock()) {
+                CheckNotRunning();RecoverLocked();if(!Ready())throw new IOException(ExtraTexts.Say("Import the game before adding extra courses."));
+                source=Path.GetFullPath(source);if(source.Length>Path.GetPathRoot(source).Length)source=source.TrimEnd(Path.DirectorySeparatorChar);
+                if(Inside(source,Resources))throw new IOException(ExtraTexts.Say("Choose your own copy of Coast 2 Coast, not this game's own folder."));
+                string problem=Or2Courses.CheckSource(source);if(problem!=null)throw new InvalidDataException(problem);
+                CheckExtraPlace(source);
+                return AddSets(C2cSets,(output,progress)=>Or2Courses.Convert(source,output,progress,cancel),C2cFolder,source,ExtraTexts.Say("Added"),report,cancel);
+            }
+        }
+        // The same for the Scud Race and Daytona stages of an OutRun 2 disc image, with extra_or2_image.
+        internal Or2ConvertResult ImportXboxCourses(string image,Action<int,string> report,CancellationToken cancel) {
+            using(Lock()) {
+                CheckNotRunning();RecoverLocked();if(!Ready())throw new IOException(ExtraTexts.Say("Import the game before adding extra courses."));
+                image=Path.GetFullPath(image);string problem=Or2XboxCourses.CheckSource(image);if(problem!=null)throw new InvalidDataException(problem);
+                CheckExtraImageValue(image);
+                return AddSets(XboxSets,(output,progress)=>Or2XboxCourses.ConvertImage(image,output,progress,cancel),Or2Image,image,ExtraTexts.Say("Added"),report,cancel);
+            }
+        }
+        // Converts into a staging folder and swaps the sets in, in one journaled step: a file that can't be converted, a
+        // cancel or a failed swap leaves everything as it was. Other sets stay. Call under Lock().
+        Or2ConvertResult AddSets(ExtraSet[] sets,Func<string,Action<int,string>,Or2ConvertResult> convert,string key,string place,string done,Action<int,string> report,CancellationToken cancel) {
+            string stage=NewStage();
+            try {
+                string extra=Path.Combine(stage,"extra");
+                var result=convert(extra,(p,s)=>{if(p<100)report(p*90/100,ExtraTexts.Say("Converting {0}",s));});
+                if(result.Errors.Count>0)throw new IOException(ExtraTexts.Say(result.Errors.Count==1?"{0} file could not be converted, so nothing was changed. First: {1}":"{0} files could not be converted, so nothing was changed. First: {1}",result.Errors.Count,result.Errors[0]));
+                cancel.ThrowIfCancellationRequested();report(92,ExtraTexts.Say("Writing the course list"));
+                var found=sets.Except(result.Without).ToArray();
+                foreach(var set in found)set.WriteManifest(extra,result.Written);
+                var replacements=new Dictionary<string,string>();
+                foreach(var set in found)foreach(string part in set.Parts)replacements.Add("extra/"+part,Path.Combine(extra,part.Replace('/','\\')));
+                replacements.Add("pc-settings.toml",StagePlace(stage,key,place));
+                report(95,ExtraTexts.Say("Finishing"));
+                Commit(stage,replacements,cancel,result.Without.SelectMany(s=>s.Parts.Reverse()).Select(p=>"extra/"+p));
+                report(100,done);
+                return result;
+            }finally{if(!File.Exists(JournalPath))RemoveStage(stage);DropEmptyExtra();}
+        }
+        // Takes sets and the line with the player's copy away again, in one journaled step. The player's copy is never
+        // touched; other sets stay.
+        internal void RemoveExtraCourses(){RemoveSets(C2cSets,C2cFolder);}
+        internal void RemoveXboxCourses(){RemoveSets(XboxSets,Or2Image);}
+        void RemoveSets(ExtraSet[] sets,string key) {
+            using(Lock()) {
+                CheckNotRunning();RecoverLocked();
+                string stage=NewStage();
+                try {
+                    var replacements=new Dictionary<string,string>();string pc=Path.Combine(Resources,"pc-settings.toml");
+                    if(File.Exists(pc)&&PlaceLine(key).IsMatch(File.ReadAllText(pc)))replacements.Add("pc-settings.toml",StagePlace(stage,key,null));
+                    // (A set's manifest goes first: without it the game doesn't offer the courses.)
+                    Commit(stage,replacements,CancellationToken.None,sets.SelectMany(s=>s.Parts.Reverse()).Select(p=>"extra/"+p));
+                }finally{if(!File.Exists(JournalPath))RemoveStage(stage);DropEmptyExtra();}
+            }
+        }
+        // After a removal, or an import that was undone. (An empty folder left behind does no harm.)
+        void DropEmptyExtra() {
+            try {
+                foreach(string folder in new[]{Path.Combine(ExtraPath,"Stage"),Path.Combine(ExtraPath,"Scripts"),ExtraPath})
+                    if(Directory.Exists(folder)&&!Directory.EnumerateFileSystemEntries(folder).Any())Directory.Delete(folder);
+            }catch(IOException){}catch(UnauthorizedAccessException){}
         }
         // Save & user data folder. Default: resources\userdata. A different folder is
         // stored as one UTF-8 line in resources\userdata-location.txt, which the
@@ -291,7 +438,7 @@ namespace Outrun.Setup {
         }}
         internal bool IsDefaultUserData(string path){return SamePath(path,DefaultUserData);}
         static bool SamePath(string a,string b){return String.Equals(Path.GetFullPath(a).TrimEnd(Path.DirectorySeparatorChar),Path.GetFullPath(b).TrimEnd(Path.DirectorySeparatorChar),StringComparison.OrdinalIgnoreCase);}
-        static bool Inside(string path,string folder){string p=Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar,f=Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;return p.StartsWith(f,StringComparison.OrdinalIgnoreCase);}
+        internal static bool Inside(string path,string folder){string p=Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar,f=Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar)+Path.DirectorySeparatorChar;return p.StartsWith(f,StringComparison.OrdinalIgnoreCase);}
         static bool HasFiles(string folder){return Directory.Exists(folder)&&Directory.EnumerateFiles(folder,"*",SearchOption.AllDirectories).Any();}
         internal static string CheckUserDataFolder(string path,string resources,string defaultUserData) {
             if(String.IsNullOrWhiteSpace(path)||!Path.IsPathRooted(path))throw new IOException("Choose a full folder path for saves and user data.");
@@ -356,7 +503,7 @@ namespace Outrun.Setup {
                     report(5,"Copying game files");CopyTree(folder,data,cancel);
                     GameValidation.Check(data);replacements.Add("assets",data);FreshConfig(stage,replacements);AddManifest(stage,data,replacements);
                     report(95,"Finishing import…");Commit(stage,replacements,cancel);report(100,"Ready to play.");
-                }finally{if(!File.Exists(JournalPath)&&Directory.Exists(stage))Remove(stage);}
+                }finally{if(!File.Exists(JournalPath))RemoveStage(stage);}
             }
         }
     }

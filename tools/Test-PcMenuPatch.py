@@ -56,16 +56,18 @@ DISPLAY_CHOICES = [2, 4, 6, 2, 2, 9, 3, 3, 3]
 # Reflections, HUD, V-Sync.
 GRAPHICS_SETTINGS = [1025, 1028, 1032, 1033, 1042, 1043, 1040, 1037, 1041]
 GRAPHICS_CHOICES = [6, 3, 5, 4, 2, 3, 3, 4, 2]
-# Textures: AI textures, Texture pack, Open pack folder, Dump textures, Dump format, Open dumps folder
-# (setters 1048-1053; pc_settings_store.h rows 24-29). The pack row: Off, All, then each folder.
-TEXTURE_SETTINGS = [1048, 1049, 1050, 1051, 1052, 1053]
-TEXTURE_CHOICES = [3, 2+PACKS, 2, 2, 2, 2]
+# Textures: AI textures, Texture pack, Open pack folder, Dump textures (Off, While playing), Dump all textures (an
+# action, setter 1047 = row 23), Dump format, Open dumps folder (setters 1048-1053; pc_settings_store.h rows 24-29).
+# The pack row: Off, All, then each folder.
+TEXTURE_SETTINGS = [1048, 1049, 1050, 1051, 1047, 1052, 1053]
+TEXTURE_CHOICES = [3, 2+PACKS, 2, 2, 2, 2, 2]
 PACK_NAME_TEXT = 0xFE5043B0
 SETTINGS_ROWS = 0x23F  # op_22 of Settings' five rows; Button Prompts and Controller Icons go before it
 VEHICLE_DETAIL = [1044]  # Vehicle Detail, before them in Settings and in the pause menu's Settings
 PROMPT_SETTINGS = [1111, 1112]  # Button Prompts, Controller Icons: in the Button Mapping box now, in no popup
 BLOOM = [1045]  # Bloom (Off, On), after Vehicle Detail in the main menu's Settings only
 CAR_SHADOWS = [1046]  # Car Shadows (Original, High, Ultra): after Bloom in Settings, after Vehicle Detail in the pause menu's
+SUN_HIGHLIGHTS = [1059]  # Sun Highlights (Off, On): after Car Shadows in both (pc_settings_store.h row 35)
 PAUSE_ROWS = 0x2F7  # op_22 of the in-race Settings' three rows (pause menu, global 8); HUD, HUD Position and Reflections go before it
 
 
@@ -102,7 +104,8 @@ with tempfile.TemporaryDirectory(prefix='pc-menu-test-', dir=DATA/'out') as dire
     assert delta % 4 == 0
     # (at, inserted bytes, replaced bytes); the block is what is left of the delta.
     edits = [(PAIRS, 17*len(ORDER), 68), (HEADING_PUSHES, 5*len(ORDER), 20), (DESCRIPTION_PUSHES, 5*len(ORDER), 20), (LOAD_MENU, 2*len(ORDER)+7, 0),
-             (SECTION_LOOKUP, 1, 0), (SETTINGS_ROWS, (26+15)+(26+10)+(26+15), 0), (PAUSE_ROWS, (26+20)+(26+10)+(26+15)+(26+15)+(26+15), 0)]
+             (SECTION_LOOKUP, 1, 0), (SETTINGS_ROWS, (26+15)+(26+10)+(26+15)+(26+10), 0),
+             (PAUSE_ROWS, (26+20)+(26+10)+(26+15)+(26+15)+(26+15)+(26+10), 0)]
     edits.append((DISPATCH, delta-sum(n-r for _, n, r in edits), 0))
 
     def replaced(offset):
@@ -133,9 +136,9 @@ with tempfile.TemporaryDirectory(prefix='pc-menu-test-', dir=DATA/'out') as dire
         elif position in (CARDS, HEADINGS, DESCRIPTIONS):
             assert old['operands'] == '080000000004' and new['operands'] == '%012x' % (0x080000000000+len(ORDER))
         elif position == SETTINGS_ROWS:
-            assert old['operands'] == '080000000005' and new['operands'] == '080000000008'
+            assert old['operands'] == '080000000005' and new['operands'] == '080000000009'
         elif position == PAUSE_ROWS:
-            assert old['operands'] == '080000000003' and new['operands'] == '080000000008'
+            assert old['operands'] == '080000000003' and new['operands'] == '080000000009'
         else:
             assert new['operands'] == old['operands'], hex(position)
     # Nine cards: [Display / Graphics / Setup, the Settings gear], [Button Mapping,
@@ -161,12 +164,12 @@ with tempfile.TemporaryDirectory(prefix='pc-menu-test-', dir=DATA/'out') as dire
     settings_old = initializer([i for i in before if 0x181 <= i['offset']+80 < 0x24D], None)
     settings_new = initializer([i for i in after if moved(0x181) <= i['offset']+80 < moved(0x24D)], None)
     assert settings_new[0][:2] == settings_old[0][:2] and settings_new[0][2][:5] == settings_old[0][2]
-    assert [row[1] for row in settings_new[0][2][5:]] == VEHICLE_DETAIL+BLOOM+CAR_SHADOWS and [len(row[4]) for row in settings_new[0][2][5:]] == [3, 2, 3]
+    assert [row[1] for row in settings_new[0][2][5:]] == VEHICLE_DETAIL+BLOOM+CAR_SHADOWS+SUN_HIGHLIGHTS and [len(row[4]) for row in settings_new[0][2][5:]] == [3, 2, 3, 2]
     # The in-race Settings (pause menu, global 8): the game's three rows, then HUD, HUD Position and Reflections.
     pause_old = initializer([i for i in before if 0x293 <= i['offset']+80 < 0x305], None)
     pause_new = initializer([i for i in after if moved(0x293) <= i['offset']+80 < moved(0x305)], None)
     assert pause_new[0][:2] == pause_old[0][:2] and pause_new[0][2][:3] == pause_old[0][2]
-    assert [row[1] for row in pause_new[0][2][3:]] == [1037, 1039, 1040]+VEHICLE_DETAIL+CAR_SHADOWS and [len(row[4]) for row in pause_new[0][2][3:]] == [4, 2, 3, 3, 3]
+    assert [row[1] for row in pause_new[0][2][3:]] == [1037, 1039, 1040]+VEHICLE_DETAIL+CAR_SHADOWS+SUN_HIGHLIGHTS and [len(row[4]) for row in pause_new[0][2][3:]] == [4, 2, 3, 3, 3, 2]
     # The Display and Graphics blocks: each card's index (global 1, field 0), its
     # pane in global 9, the shared editor, then past the original dispatch.
     block = [i for i in after if moved(DISPATCH, True) <= i['offset']+80 < moved(DISPATCH)]
@@ -237,8 +240,8 @@ with tempfile.TemporaryDirectory(prefix='pc-menu-test-', dir=DATA/'out') as dire
     existing = {int(t['id'], 16) for a in inventory for c in a['chunks'] for t in c.get('text_entries', [])}
     assert not (existing & (set(range(0xFE504300, 0xFE50431F)) | set(range(0xFE504350, 0xFE504359)) | set(range(0xFE504360, 0xFE504363)) | set(range(0xFE504330, 0xFE50434C)) |
                             set(range(0xFE504400, 0xFE504404)) | set(range(0xFE504480, 0xFE50448A)) |
-                            set(range(0xFE504380, 0xFE504384)) | {0xFE504390, 0xFE504391, 0xFE504392} |
-                            set(range(0xFE5043A0, 0xFE5043AE)) | set(range(PACK_NAME_TEXT, PACK_NAME_TEXT+6))))
+                            set(range(0xFE504380, 0xFE504384)) | {0xFE504390, 0xFE504391, 0xFE504392, 0xFE5044D0} |
+                            set(range(0xFE5043A0, 0xFE5043AF)) | set(range(PACK_NAME_TEXT, PACK_NAME_TEXT+8))))
     report = {'settings_rows_preserved': 5, 'settings_rows': len(settings_new[0][2]), 'pause_settings_rows': len(pause_new[0][2]), 'display_rows': len(panes['D'][2]),
               'graphics_rows': len(panes['G'][2]), 'textures_rows': len(panes['T'][2]), 'texture_pack_folders': PACKS, 'cards': len(ORDER), 'update_card': ORDER.index('U'), 'setup_card': ORDER.index('S'),
               'bindings_card': ORDER.index('B'), 'delta': delta,

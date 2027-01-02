@@ -59,8 +59,9 @@ if ($assemblyInfo -notmatch "AssemblyVersion\(""$([regex]::Escape($assemblyVersi
 }
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 $sources = @('StfsPackage.cs', 'GameValidation.cs', 'InstallEngine.cs', 'SetupForm.cs', 'SetupPreview.cs', 'AssemblyInfo.cs',
-  'portable/PortableGame.cs', 'portable/ImportForm.cs', 'portable/LauncherArt.cs', 'portable/Updater.cs', 'portable/Program.cs') |
+  'portable/PortableGame.cs', 'portable/Or2Converter.cs', 'portable/Or2XboxImage.cs', 'portable/Or2XboxModel.cs', 'portable/Or2XboxCourses.cs', 'portable/ExtraTexts.cs', 'portable/ExtraCoursesForm.cs', 'portable/ImportForm.cs', 'portable/LauncherArt.cs', 'portable/Updater.cs', 'portable/Program.cs') |
   ForEach-Object { Join-Path $root "setup/$_" }
+$sources+=@(Get-ChildItem -LiteralPath (Join-Path $root 'setup/portable/launcher') -File|ForEach-Object{"/resource:$($_.FullName),launcher.$($_.Name)"})  # the launcher's pictures and fonts
 $icon = Join-Path $root 'packaging\resources\outrun.ico'
 $launcher = Join-Path $stage 'OutRun Online Arcade.exe'
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug- /main:Outrun.Portable.Program "/out:$launcher" "/win32icon:$icon" `
@@ -91,10 +92,16 @@ foreach ($n in $runtimePins.Keys) {
   if ($h -ne $runtimePins[$n] -and -not $AllowUntestedRuntime) { throw "$n is not the tested runtime ($h)" }
 }
 if (-not (Test-Path (Join-Path $stage 'licenses\LICENSE-darkuni-outrun-arcade-recomp.txt'))) { throw 'darkuni MIT licence missing' }
+# libmspack and FFmpeg (LGPL 2.1) are inside rexruntime.dll: their licences and the note on their source ship.
+foreach ($n in 'libmspack', 'FFmpeg') {
+  if (-not (Test-Path (Join-Path $stage "licenses\LICENSE-$n-LGPL-2.1.txt"))) { throw "$n licence missing" }
+  if (-not (Select-String -Path (Join-Path $stage 'licenses\THIRD_PARTY_NOTICES.txt') -Pattern "^Source: https://github\.com/.*/$n" -Quiet)) { throw "$n source note missing" }
+}
 # The AI texture upscaler (ncnn with glslang, the PBRify model, stb) is built into outrun.exe: its licences ship.
 # The steering wheel code (Windows) is a port of igorgump's outrun-t598-wheel (The Unlicense): its credit ships.
 if (-not (Test-Path (Join-Path $stage 'licenses\LICENSE-outrun-t598-wheel.txt'))) { throw 'wheel credit (igorgump) missing' }
-foreach ($n in 'ncnn', 'glslang', 'stb', 'PBRify') {
+# The launcher's two fonts (SIL Open Font License) are inside the launcher.
+foreach ($n in 'ncnn', 'glslang', 'stb', 'PBRify', 'Kanit', 'Exo2') {
   if (-not (Test-Path (Join-Path $stage "licenses\LICENSE-$n.txt"))) { throw "$n licence missing" }
 }
 
@@ -109,7 +116,7 @@ $manifest | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $res 'release-manif
 
 # Audit: no game files, player data or personal paths.
 $files = @(Get-ChildItem $stage -Recurse -File | ForEach-Object { $_.FullName.Substring($stage.Length + 1).Replace('\', '/') }) | Sort-Object
-$bad = $files | Where-Object { $_ -match '(?i)assets/|userdata|\.xex$|cache/|logs/|outrun\.toml$|pc-settings|multiplayer-settings|import-manifest|\.pdb$' }
+$bad = $files | Where-Object { $_ -match '(?i)assets/|userdata|\.xex$|cache/|logs/|outrun\.toml$|resources/extra/|or2-manifest|pc-settings|multiplayer-settings|import-manifest|\.pdb$' }
 if ($bad) { throw "forbidden in release: $bad" }
 foreach ($f in $files) {
   $bytes = [IO.File]::ReadAllBytes((Join-Path $stage $f))

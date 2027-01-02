@@ -9,7 +9,7 @@ void LoadPrototypeSettings(const std::filesystem::path& configPath);
 void ShutdownPrototype();
 // The committed PC settings (pc_settings_store.h order) and whether the PC
 // menu is on, for the player log.
-std::array<unsigned, 30> CurrentSettings();
+std::array<unsigned, 36> CurrentSettings();
 bool PrototypeActive();
 // Button Prompts and Controller Icons (pad_icons.h), set in the Button Mapping box (bindings_prompt.cpp): saved
 // in pc-settings.toml with the committed settings. False, with the reason, when the file can't be written or the

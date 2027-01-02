@@ -20,12 +20,21 @@ On Windows the game picks the graphics API itself: Direct3D 12 on NVIDIA and Int
 
 If the native renderer still has problems, you can switch to the original Xenos renderer: close the game and set `gpu_native = false` in `resources\outrun.toml` on Windows or `resources/outrun.toml` on Linux. Set it back to `true` to return to the native renderer.
 
+## Extra courses or songs
+
+- **Setup refuses my copy:** these work: the installed PC version of OutRun 2006: Coast 2 Coast (the folder with `Stage` and `Scripts` in it), and disc images (`.iso`) of the original Xbox versions of Coast 2 Coast and OutRun 2. The PlayStation 2 and PSP versions, packed files (zip, 7z, rar, chd) and folders unpacked from an Xbox disc don't.
+- **The added songs are gone:** they play straight from your own copy. Put it back where it was, or add it again, and restart the game.
+- **The songs of a Coast 2 Coast disc image aren't there:** they play on Windows only, and Windows N needs the Media Feature Pack. The PC version's songs play everywhere.
+
+More in [Extra courses](EXTRA-COURSES.md).
+
 ## Windows SmartScreen warning
 
 The executable isn't signed, so SmartScreen may warn about it. Choose **More info → Run anyway**.
 
 ## Multiplayer
 
+- It works on Windows only for now. The Linux version, and so the Steam Deck, finds other games but can't join them.
 - Everyone needs to be on the same network: the same LAN, or the same Radmin VPN, ZeroTier, Tailscale or Hamachi network.
 - Host with **Multiplayer → Host LAN Match** and join with **Multiplayer → LAN Match → Quick Match**.
 - If no lobby appears, enter the host's IPv4 address under **Multiplayer → Multiplayer Options → Host Address**.

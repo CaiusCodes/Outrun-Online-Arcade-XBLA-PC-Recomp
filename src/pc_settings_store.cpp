@@ -26,7 +26,7 @@ void Validate(const SettingsValues& v) {
       v[9] > 3 || v[10] > 2 || v[11] > 2 || v[12] > 2 || v[13] > 3 || v[14] >= kFrameRateRows || v[15] > 1 ||
       v[16] > 2 || v[17] > 1 || v[18] > 1 || v[19] > 2 || v[20] > 2 || v[21] > 1 || v[22] > 2 || v[kAiTexturesRow] > 2 ||
       v[kTexturePackRow] > 1+g_packs.size() || v[kOpenPackRow] > 1 || v[kDumpRow] > 1 || v[kDumpFormatRow] > 1 ||
-      v[kOpenDumpsRow] > 1)
+      v[kOpenDumpsRow] > 1 || v[kSunHighlightsRow] > 1 || v[kDumpAllRow] > 1)
     throw std::runtime_error("Invalid PC settings value");
 }
 // outrun_texture_pack's TOML string: plain characters only (no quotes, backslashes or control characters).
@@ -41,13 +41,36 @@ std::string Trim(std::string s) {
   if (first == std::string::npos) return {};
   return s.substr(first, s.find_last_not_of(" \t\r\n")-first+1);
 }
+// The line without its comment. A '#' inside a TOML string ("C:\\Games #1") belongs to the value.
+std::string WithoutComment(const std::string& line) {
+  bool quoted = false;
+  for (size_t i = 0; i < line.size(); ++i) {
+    if (quoted && line[i] == '\\') ++i;  // (the escaped character)
+    else if (line[i] == '"') quoted = !quoted;
+    else if (line[i] == '#' && !quoted) return line.substr(0, i);
+  }
+  return line;
+}
+// extra_c2c_folder and extra_or2_image: the path in a TOML string, "" for none, with doubled backslashes as its only
+// escape (Setup writes it so). Nothing when the value isn't such a string.
+std::optional<std::string> PathValue(const std::string& value) {
+  if (value.size() < 2 || value.front() != '"' || value.back() != '"') return {};
+  std::string place;
+  for (size_t i = 1; i+1 < value.size(); ++i) {
+    const unsigned char c = value[i];
+    if (c < 0x20 || c == '"' || c == 0x7F) return {};
+    if (c == '\\' && (++i+1 >= value.size() || value[i] != '\\')) return {};
+    place += char(c);
+  }
+  if (place.size() > 1024) return {};
+  return place;
+}
 // The value of `key` in a saved file, or empty.
 std::string SavedValue(const std::filesystem::path& path, const std::string& key) {
   std::ifstream file(path);
   std::string line;
   while (std::getline(file, line)) {
-    const auto comment = line.find('#');
-    if (comment != std::string::npos) line.resize(comment);
+    line = WithoutComment(line);
     const auto equals = line.find('=');
     if (equals != std::string::npos && Trim(line.substr(0, equals)) == key) return Trim(line.substr(equals+1));
   }
@@ -106,21 +129,21 @@ namespace {
 // line's warning and the line is left out.
 std::optional<SettingsValues> Load(const std::filesystem::path& path, LoadReport* report) {
   if (!std::filesystem::exists(path)) return {};
-  if (std::filesystem::file_size(path) > 4096) throw std::runtime_error("PC settings file is too large");
+  if (std::filesystem::file_size(path) > 16384) throw std::runtime_error("PC settings file is too large");
   std::ifstream file(path);
   if (!file) throw std::runtime_error("Cannot read PC settings");
   SettingsValues result = DefaultSettings();
-  uint64_t seen = 0;  // (bit per key index: the rows, and 30, 31, 40 for keys without a row of their own)
+  uint64_t seen = 0;  // (bit per key index: the rows, and 50, 51, 52 for keys without a row of their own)
   unsigned olderAspect = 0;
   bool seenLanguage = false, seenWheel = false;
   std::optional<unsigned> renderPercent;  // (Render Scale below 1x: 3-5)
   bool seenPrompts = false, seenIcons = false;  // (Settings rows; their own, not SettingsValues rows)
+  bool seenCourseSet = false, seenC2cFolder = false, seenOr2Image = false;
   bool customTextures = false;  // (Textures card: Texture pack = outrun_custom_textures + outrun_texture_pack)
   std::string packName;
   std::string line;
   for (unsigned number = 1; std::getline(file, line); ++number) {
-    const auto comment = line.find('#');
-    if (comment != std::string::npos) line.resize(comment);
+    line = WithoutComment(line);
     line = Trim(line);
     if (line.empty()) continue;
     const uint64_t seenBefore = seen;
@@ -153,6 +176,23 @@ std::optional<SettingsValues> Load(const std::filesystem::path& path, LoadReport
           throw std::runtime_error("Invalid controller prompt setting");
         continue;
       }
+      // Extra courses (docs/EXTRA-COURSES.md): the set the next race uses (the game's menu) and where the player's own
+      // copies are (Setup). The cvars themselves, as the language.
+      if (key == "outrun_course_set") {
+        if (seenCourseSet) throw std::runtime_error("Duplicate PC settings field");
+        if (value.size() != 1 || value[0] < '0' || value[0] > '3') throw std::runtime_error("Invalid course set");
+        seenCourseSet = true;
+        continue;
+      }
+      if (key == "extra_c2c_folder" || key == "extra_or2_image") {
+        bool& seenKey = key == "extra_c2c_folder" ? seenC2cFolder : seenOr2Image;
+        if (seenKey) throw std::runtime_error("Duplicate PC settings field");
+        const auto place = PathValue(value);
+        if (!place) throw std::runtime_error("Invalid path");
+        seenKey = true;
+        if (report) report->taken.back().second = '"' + *place + '"';  // (as pc_menu.cpp reads it: no escapes)
+        continue;
+      }
       if (key == "outrun_render_percent") {
         if (renderPercent) throw std::runtime_error("Duplicate PC settings field");
         // 0 = resolution_scale (RecompLauncher's 1x-3x choices write it; never saved here).
@@ -169,7 +209,7 @@ std::optional<SettingsValues> Load(const std::filesystem::path& path, LoadReport
       else if (key == "outrun_window_resolution") index = 3;
       else if (key == "outrun_present_filter") index = 4;
       else if (key == "outrun_aspect") index = 5;
-      else if (key == "outrun_aspect_ratio") index = 30;  // (before Auto; outrun_aspect wins when both are there)
+      else if (key == "outrun_aspect_ratio") index = 50;  // (before Auto; outrun_aspect wins when both are there)
       else if (key == "gpu_native") index = 6;
       else if (key == "gpu") index = 7;
       else if (key == "gpu_native_texture_filtering") index = 8;
@@ -187,13 +227,14 @@ std::optional<SettingsValues> Load(const std::filesystem::path& path, LoadReport
       else if (key == "outrun_vehicle_detail") index = 20;  // Vehicle Detail (Settings): Original when absent
       else if (key == "outrun_bloom") index = 21;  // Bloom (Settings): On when absent
       else if (key == "outrun_car_shadows") index = 22;  // Car Shadows (Settings): Original when absent
+      else if (key == "outrun_sun_highlights") index = kSunHighlightsRow;  // Sun Highlights (Settings): Off when absent
       // Textures card: Off when absent (files from 0.9.3b and older).
       else if (key == "outrun_ai_textures") index = kAiTexturesRow;
       else if (key == "outrun_custom_textures") index = kTexturePackRow;
       else if (key == "outrun_dump_textures") index = kDumpRow;
       else if (key == "outrun_texture_dump_format") index = kDumpFormatRow;
-      else if (key == "outrun_texture_pack") index = 40;  // (not a row: the Texture pack row's folder)
-      else if (key == "presentation_vsync") index = 31;
+      else if (key == "outrun_texture_pack") index = 52;  // (not a row: the Texture pack row's folder)
+      else if (key == "presentation_vsync") index = 51;
       else throw std::runtime_error("Unknown PC settings field");
       if (seen & (1ull << index)) throw std::runtime_error("Duplicate PC settings field");
       seen |= 1ull << index;
@@ -206,7 +247,7 @@ std::optional<SettingsValues> Load(const std::filesystem::path& path, LoadReport
       } else if (index == 4) {
         if (value.size()!=1 || value[0]<'0' || value[0]>'2') throw std::runtime_error("Invalid spatial filter");
         result[4]=unsigned(value[0]-'0');
-      } else if (index == 30) {
+      } else if (index == 50) {
         // Before Auto: 0 16:9 (written on every Accept, so usually the default: now Auto, which is
         // 16:9 on any display not wider than that) or 1 4:3.
         if(value!="0" && value!="1") throw std::runtime_error("Invalid aspect ratio");
@@ -226,6 +267,9 @@ std::optional<SettingsValues> Load(const std::filesystem::path& path, LoadReport
       } else if (index == 22) {
         if (value != "0" && value != "1" && value != "2") throw std::runtime_error("Invalid car shadows");
         result[22] = unsigned(value[0]-'0');
+      } else if (index == kSunHighlightsRow) {
+        if (value != "0" && value != "1") throw std::runtime_error("Invalid sun highlights");
+        result[kSunHighlightsRow] = unsigned(value[0]-'0');
       } else if (index == 16) {
         if (value!="0" && value!="1" && value!="2") throw std::runtime_error("Invalid reflections");
         result[16]=unsigned(value[0]-'0');
@@ -238,7 +282,7 @@ std::optional<SettingsValues> Load(const std::filesystem::path& path, LoadReport
       } else if (index == kDumpFormatRow) {
         if (value != "0" && value != "1") throw std::runtime_error("Invalid texture dump format");
         result[kDumpFormatRow] = unsigned(value[0]-'0');
-      } else if (index == 40) {  // a TOML string: "" (every folder) or one folder's name
+      } else if (index == 52) {  // a TOML string: "" (every folder) or one folder's name
         if (value.size() < 2 || value.front() != '"' || value.back() != '"') throw std::runtime_error("Invalid texture pack");
         packName = value.substr(1, value.size()-2);
         if (!packName.empty() && !PackNameOk(packName)) throw std::runtime_error("Invalid texture pack");
@@ -304,7 +348,7 @@ std::optional<SettingsValues> Load(const std::filesystem::path& path, LoadReport
       if (at != g_packs.end()) result[kTexturePackRow] = unsigned(2+(at-g_packs.begin()));
     }
   }
-  result[kOpenPackRow] = result[kOpenDumpsRow] = 0;
+  result[kOpenPackRow] = result[kOpenDumpsRow] = result[kDumpAllRow] = 0;
   if (renderPercent && *renderPercent < kRenderScaleValues) result[1] = *renderPercent;
   Validate(result);
   return result;
@@ -318,12 +362,14 @@ std::optional<SettingsValues> LoadSettings(const std::filesystem::path& path, Lo
 bool KnownSettingsKey(const std::string& key) {
   static const char* const keys[] = {
       "user_language", "outrun_wheel", "outrun_button_prompts", "outrun_controller_icons", "outrun_render_percent",
+      "outrun_course_set", "extra_c2c_folder", "extra_or2_image",
       "fullscreen", "resolution_scale", "show_fps", "outrun_window_resolution", "outrun_present_filter",
       "outrun_aspect", "outrun_aspect_ratio", "gpu_native", "gpu", "gpu_native_texture_filtering", "gpu_native_msaa",
       "color_saturation", "color_contrast", "color_black_level", "outrun_hud", "outrun_frame_rate",
       "outrun_frame_smoothing", "outrun_hud_position", "outrun_reflections", "vsync", "gpu_native_smooth_foliage",
       "gpu_native_post_aa", "outrun_vehicle_detail", "outrun_bloom", "outrun_car_shadows", "outrun_ai_textures", "outrun_custom_textures",
-      "outrun_dump_textures", "outrun_texture_dump_format", "outrun_texture_pack", "presentation_vsync"};
+      "outrun_dump_textures", "outrun_texture_dump_format", "outrun_texture_pack", "presentation_vsync",
+      "outrun_sun_highlights"};
   for (const char* k : keys)
     if (key == k) return true;
   return false;
@@ -337,8 +383,7 @@ SavedApi SavedGraphicsApi(const std::filesystem::path& path) {
   bool marked = false, api = false;
   for (bool first = true; std::getline(file, line); first = false) {
     if (first && Trim(line) == kHeader) marked = true;
-    const auto comment = line.find('#');
-    if (comment != std::string::npos) line.resize(comment);
+    line = WithoutComment(line);
     const auto equals = line.find('=');
     if (equals != std::string::npos && Trim(line.substr(0, equals)) == "gpu") api = true;
   }
@@ -348,8 +393,7 @@ bool SavedHasKey(const std::filesystem::path& path, const std::string& key) {
   std::ifstream file(path);
   std::string line;
   while (std::getline(file, line)) {
-    const auto comment = line.find('#');
-    if (comment != std::string::npos) line.resize(comment);
+    line = WithoutComment(line);
     const auto equals = line.find('=');
     if (equals != std::string::npos && Trim(line.substr(0, equals)) == key) return true;
   }
@@ -381,6 +425,7 @@ void SaveSettings(const std::filesystem::path& path, const SettingsValues& value
            << "outrun_vehicle_detail = " << values[20] << '\n'
            << "outrun_bloom = " << (values[21] ? "true" : "false") << '\n'
            << "outrun_car_shadows = " << values[22] << '\n'
+           << "outrun_sun_highlights = " << values[kSunHighlightsRow] << '\n'
            << "outrun_ai_textures = " << values[kAiTexturesRow]*2 << '\n'
            << "outrun_custom_textures = " << (values[kTexturePackRow] ? "true" : "false") << '\n'
            << "outrun_texture_pack = \""
@@ -396,14 +441,20 @@ void SaveSettings(const std::filesystem::path& path, const SettingsValues& value
   const PromptValues prompts = GetPromptValues();
   if (prompts.prompts) contents << "outrun_button_prompts = " << prompts.prompts << '\n';
   if (prompts.icons) contents << "outrun_controller_icons = " << prompts.icons << '\n';
+  // Extra courses: the set a session starts with and Setup's folders, carried over.
+  if (const auto set = SavedValue(path, "outrun_course_set"); set == "1" || set == "2" || set == "3")
+    contents << "outrun_course_set = " << set << '\n';
+  for (const char* key : {"extra_c2c_folder", "extra_or2_image"}) {
+    const auto value = SavedValue(path, key);
+    if (value != "\"\"" && PathValue(value)) contents << key << " = " << value << '\n';
+  }
   // Lines this version doesn't read (a newer version's setting, or one added by hand): kept as they were, each
   // key once (the load left them out with a warning).
   {
     std::ifstream old(path);
     std::vector<std::string> kept;
     for (std::string line; std::getline(old, line);) {
-      std::string bare = line;
-      if (const auto comment = bare.find('#'); comment != std::string::npos) bare.resize(comment);
+      const std::string bare = WithoutComment(line);
       const auto equals = bare.find('=');
       if (equals == std::string::npos) continue;
       const auto key = Trim(bare.substr(0, equals));

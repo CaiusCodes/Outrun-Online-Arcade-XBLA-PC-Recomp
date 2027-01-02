@@ -64,7 +64,9 @@ namespace {
 // 6: constants as one register file (no per-name members).
 // 7: 2D fetches with unnormalized coordinates (tx_coord_denorm) take texels.
 // 12: pixel shaders' 2D fetches go through tfetch2DShadow (Car Shadows, car_shadow_filter).
-constexpr int kTranslationVersion = 12;
+// 13: Car Shadows Ultra: nine linear taps two texels apart (a wider tent than High's four).
+// 14: Sun Highlights (sun_highlight_vertex / _pixel).
+constexpr int kTranslationVersion = 14;
 
 // The cache folder's translations, read into memory at start by a background thread (and each new
 // translation added as it is written), so the game thread never opens shader files: a race's first
@@ -178,8 +180,10 @@ std::string smooth_foliage(std::string text) {
 
 // Car Shadows (docs/CAR-SHADOWS.md): a pixel shader's 2D fetches go through tfetch2DShadow, which is the
 // game's own fetch unless this draw's shared constants name the race's shadow map (c19.x, its descriptor
-// index) and a High / Ultra filter (c19.y): then four taps around the point, half a texel apart or half the
-// pixel's footprint in the map if that is wider, averaged with the linear sampler the renderer gives the
+// index) and a High / Ultra filter (c19.y): High takes four taps around the point, half a texel apart or half the
+// pixel's footprint in the map if that is wider; Ultra nine (a 3x3 tent, 1-2-1 weights) two texels or the footprint
+// apart: a soft edge about five texels wide (its 4096 map: as soft as High's 2048 one at 1x, but smooth), the same at
+// every Render Scale, where High and Ultra used to share the 4096 cap and look the same, averaged with the linear sampler the renderer gives the
 // map at those levels (a tent over the map's texels, wider where the map is minified, so far shadows do
 // not shimmer). Original (0): the same Sample call as before.
 std::string car_shadow_filter(std::string text) {
@@ -198,11 +202,85 @@ std::string car_shadow_filter(std::string text) {
               "        SamplerState samplerState = g_SamplerDescriptorHeap[samplerDescriptorIndex];\n"
               "        const float2 texel = 1.0 / float2(getTexture2DDimensions(texture));\n"
               "        const float2 c = texCoord + offset * texel;\n"
-              "        const float2 d = max(0.5 * texel, 0.5 * max(abs(ddx(c)), abs(ddy(c))));\n"
+              "        const float2 foot = max(abs(ddx(c)), abs(ddy(c)));\n"
+              "        [branch] if (shadowMode >= 2u)\n        {\n"
+              "            const float2 e = max(2.0 * texel, foot);\n"
+              "            float4 sum = 4.0 * XR_SAMPLE(texture, samplerState, c);\n"
+              "            sum += 2.0 * (XR_SAMPLE(texture, samplerState, c + float2(-e.x, 0.0)) + XR_SAMPLE(texture, samplerState, c + float2(e.x, 0.0)) +\n"
+              "                          XR_SAMPLE(texture, samplerState, c + float2(0.0, -e.y)) + XR_SAMPLE(texture, samplerState, c + float2(0.0, e.y)));\n"
+              "            sum += XR_SAMPLE(texture, samplerState, c - e) + XR_SAMPLE(texture, samplerState, c + float2(e.x, -e.y)) +\n"
+              "                   XR_SAMPLE(texture, samplerState, c + float2(-e.x, e.y)) + XR_SAMPLE(texture, samplerState, c + e);\n"
+              "            return sum / 16.0;\n        }\n"
+              "        const float2 d = max(0.5 * texel, 0.5 * foot);\n"
               "        return 0.25 * (XR_SAMPLE(texture, samplerState, c + float2(-d.x, -d.y)) + XR_SAMPLE(texture, samplerState, c + float2(d.x, -d.y)) +\n"
               "                       XR_SAMPLE(texture, samplerState, c + float2(-d.x, d.y)) + XR_SAMPLE(texture, samplerState, c + d));\n"
               "    }\n    return tfetch2D(resourceDescriptorIndex, samplerDescriptorIndex, texCoord, offset);\n}\n\n");
   return text;
+}
+
+// Sun Highlights (docs/CAR-LIGHT.md). The game's lit vertex shaders work out a highlight from the sun (Blinn's
+// half vector, CV_SPECULAR: colour and power) for cars, wheels, chrome and drivers, but their half vector is
+// view + light with both pointing at the surface, so its dot with the normal is negative on every sunlit side and the
+// shader cuts the highlight to 0. With the setting on (c19.z) the pixel shader works it out from the same numbers, per
+// pixel: the vertex shader passes the normal (TEXCOORD14; w 1 = this vertex shader has a highlight), the half vector the
+// right way round (TEXCOORD15; w the sun on the surface) and the highlight's colour in the sun's light and power
+// (TEXCOORD13). No game shader uses those three. Off: the game's own result, unchanged.
+std::string sun_highlight_vertex(std::string text) {
+  if (text.find("CV_SPECULAR.w") == std::string::npos) return text;
+  static const std::regex half(R"(\n\t(r\d+\.\w+ = ([^;\n]+) \+ CV_LIGHT_DIRECTION\.zyx;))");
+  static const std::regex sun(R"(\n\t\w+(?:\.\w)? = dot\(-(r\d+)\.(\w)(\w)(\w), CV_LIGHT_DIRECTION\.zxy\);)");
+  const std::string vars = "\n\tfloat ps = 0.0;", end = "\n\toPos.xy = oPos.xy * g_NativePosScale";
+  std::smatch h, n;
+  if (!std::regex_search(text, h, half) || !std::regex_search(text, n, sun) || text.find(vars) == std::string::npos ||
+      text.find(end) == std::string::npos || text.find("#define CV_LIGHT_DIFFUSE ") == std::string::npos)
+    return text;
+  const std::string half_code = "\n\tnSunH = -(" + h[2].str() + " + CV_LIGHT_DIRECTION.zyx).zyx;";
+  const std::string normal_code = "\n\tnSunN = " + n[1].str() + "." + n[3].str() + n[4].str() + n[2].str() +
+                                  "; nSunL = dot(-nSunN, CV_LIGHT_DIRECTION.xyz);";
+  const size_t ha = size_t(h.position(0)), na = size_t(n.position(0));
+  text.insert(std::max(ha, na), ha > na ? half_code : normal_code);
+  text.insert(std::min(ha, na), ha > na ? normal_code : half_code);
+  replace_once(text, vars, vars + "\n\tfloat3 nSunN = 0.0, nSunH = 0.0; float nSunL = 0.0;");
+  replace_once(text, end,
+               "\n\toTexCoord13 = float4(CV_SPECULAR.xyz * saturate(CV_LIGHT_DIFFUSE.xyz * 1.67), CV_SPECULAR.w);"
+               "\n\toTexCoord14 = float4(nSunN, 1.0);\n\toTexCoord15 = float4(nSunH, nSunL);" + end);
+  return text;
+}
+
+std::string sun_highlight_pixel(std::string text) {
+  static const std::regex input(R"(= iColor1;)");
+  static const std::regex finish(R"(\n\toC0\.xyz = r\d+\.\w+ \* (r\d+)\.www \+ \1\.xyz;)");
+  static const std::regex shade(R"(\n\t(r\d+)\.(\w+) = saturate\(r\d+\.\w+ \+ C6\.xyz\);)");
+  static const std::regex shade_scalar(R"(\n\tps = (saturate\(C6\.x \+ r\d+\.\w\));)");
+  const std::string vars = "\n\tfloat ps = 0.0;", anchor = "// A fetch with unnormalized coordinates";
+  if (!std::regex_search(text, input) || !std::regex_search(text, finish) || text.find(vars) == std::string::npos ||
+      text.find(anchor) == std::string::npos)
+    return text;
+  text = std::regex_replace(text, input, "= nativeSunOn(g_NativeSunMode, iTexCoord14) ? float4(0.0, 0.0, 0.0, iColor1.w) : iColor1;");
+  text = std::regex_replace(text, shade, "$&\n\tnSunShade = $1.$2;");
+  text = std::regex_replace(text, shade_scalar, "$&\n\tnSunShade = $1;");
+  // (after the fog, which also dims the highlight; r.w is the fog's share of the surface)
+  text = std::regex_replace(text, finish,
+                            "$&\n\t[branch] if (nativeSunOn(g_NativeSunMode, iTexCoord14)) oC0.xyz = "
+                            "nativeSun(oC0.xyz, $1.w, nSunShade, iTexCoord13, iTexCoord14.xyz, iTexCoord15, g_NativeSunStrength);");
+  replace_once(text, vars, vars + "\n\tfloat3 nSunShade = 1.0;");
+  // The highlight: mostly a core five times narrower than the game's lobe (at the game's width whole panels turned pale with
+  // the sun ahead) and a faint halo of the game's, none in the shadow map's shade. It levels
+  // off at three quarters and is laid over the picture as a screen blend, so a flat panel at the sun's mirror angle keeps
+  // some of its colour instead of burning out to white.
+  text.insert(text.find(anchor),
+              "bool nativeSunOn(uint mode, float4 n)\n{\n    return mode != 0u && n.w > 0.5;\n}\n"
+              "float3 nativeSun(float3 c, float fog, float3 shade, float4 spec, float3 n, float4 h, float strength)\n{\n"
+              "    const float nh = clamp(dot(normalize(n), normalize(h.xyz)), 1e-4, 1.0);\n"
+              "    const float p = max(spec.w, 1.0);\n"
+              "    const float lobe = 0.22 * pow(nh, p) + 1.40 * pow(nh, 5.0 * p);\n"
+              "    const float3 s = spec.xyz * (0.75 * (1.0 - exp(-strength * lobe)) * saturate(fog) * smoothstep(0.0, 0.15, h.w)) * smoothstep(0.5, 1.0, shade);\n"
+              "    return c + saturate(s) * (1.0 - saturate(c));\n}\n\n");
+  return text;
+}
+std::string sun_highlight(std::string text) {
+  return text.find("SV_Target0") == std::string::npos ? sun_highlight_vertex(std::move(text))
+                                                      : sun_highlight_pixel(std::move(text));
 }
 
 // The HLSL the renderer needs, as GoldenEye's native/translate_shaders.ps1 makes it: the
@@ -223,17 +301,20 @@ std::string patch_hlsl(std::string text, bool spirv) {
     text = "#define g_NativeA2CThreshold vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 280)\n"
            "#define g_NativeA2CSamples vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 284)\n"
            "#define g_NativeShadowIndex vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 304)\n"
-           "#define g_NativeShadowMode vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 308)\n" + text;
-    return car_shadow_filter(smooth_foliage(text));
+           "#define g_NativeShadowMode vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 308)\n"
+           "#define g_NativeSunMode vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 312)\n"
+           "#define g_NativeSunStrength vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 316)\n" + text;
+    return sun_highlight(car_shadow_filter(smooth_foliage(text)));
   }
   replace_once(text, "float g_AlphaThreshold : packoffset(c17.x);",
                "float g_AlphaThreshold : packoffset(c17.x); \\\n    uint g_NativeSpecConstants : packoffset(c17.y); \\\n"
                "    float g_NativeA2CThreshold : packoffset(c17.z); \\\n    uint g_NativeA2CSamples : packoffset(c17.w); \\\n"
                "    float2 g_NativePosScale : packoffset(c18.x); \\\n    float2 g_NativePosOffset : packoffset(c18.z); \\\n"
-               "    uint g_NativeShadowIndex : packoffset(c19.x); \\\n    uint g_NativeShadowMode : packoffset(c19.y);");
+               "    uint g_NativeShadowIndex : packoffset(c19.x); \\\n    uint g_NativeShadowMode : packoffset(c19.y); \\\n"
+               "    uint g_NativeSunMode : packoffset(c19.z); \\\n    float g_NativeSunStrength : packoffset(c19.w);");
   replace_once(text, "oPos.xy += g_HalfPixelOffset * oPos.w;",
                "oPos.xy = oPos.xy * g_NativePosScale + g_NativePosOffset * oPos.w;");
-  return car_shadow_filter(smooth_foliage(text)) + "\nuint g_SpecConstants() { return g_NativeSpecConstants; }\n";
+  return sun_highlight(car_shadow_filter(smooth_foliage(text))) + "\nuint g_SpecConstants() { return g_NativeSpecConstants; }\n";
 }
 
 // Bytes of its constant buffer a shader reads: the highest register its

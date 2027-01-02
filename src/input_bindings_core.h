@@ -173,15 +173,23 @@ struct PadState {
 // lone x360ce / XOutput pad (ViGEmBus, often on slot 2 or later) was the game's player 2, and a race started
 // with the keyboard or mouse never read its triggers. Game pad `p` (0-3) reads the p-th connected SDL slot
 // (bit i of `connected` = slot i); past the connected ones, the empty slots in order (read as not connected).
-inline uint32_t PadSlot(uint32_t connected, uint32_t p) {
+// `lead` (0-3), while connected, is player 1 and the others follow in slot order: the pad that pressed Start
+// on the title (the game shows "You are not signed in to a gamer profile" to any other player's Start).
+inline uint32_t PadSlot(uint32_t connected, uint32_t p, int lead = -1) {
   if (p >= 4) return p;
-  uint32_t n = 0;
+  const bool led = lead >= 0 && lead < 4 && (connected >> lead & 1);
+  if (led && p == 0) return uint32_t(lead);
+  uint32_t n = led ? 1 : 0;
   for (uint32_t i = 0; i < 4; ++i)
-    if ((connected >> i & 1) && n++ == p) return i;
+    if (!(led && int(i) == lead) && (connected >> i & 1) && n++ == p) return i;
   for (uint32_t i = 0; i < 4; ++i)
     if (!(connected >> i & 1) && n++ == p) return i;
   return p;
 }
+// The game checks for a full 255 in some full-press tests (the backfire with the pedal floored), and some
+// triggers, pedals on x360ce / XOutput pads and analog sticks stop at 250-254: from 250 a trigger counts as 255.
+constexpr uint8_t kFullTrigger = 250;
+inline uint8_t FullTrigger(uint8_t v) { return v >= kFullTrigger ? 255 : v; }
 // In a race player 1 also gets the other pads' input (OutRun has one local player): a pedal on a second
 // virtual pad drives too. Buttons add up, triggers and sticks take the larger.
 inline void FoldPad(PadState& into, const PadState& from) {
@@ -225,8 +233,8 @@ inline PadState Synthesize(const std::array<float, kActionCount>& amount, int co
     if (v <= 0) continue;
     const Pad target = a == kSteerLeft ? kLSLeft : a == kSteerRight ? kLSRight : kConfigs[config][a];
     switch (target) {
-      case kLT: out.lt = std::max<uint8_t>(out.lt, uint8_t(std::lround(v * 255))); break;
-      case kRT: out.rt = std::max<uint8_t>(out.rt, uint8_t(std::lround(v * 255))); break;
+      case kLT: out.lt = std::max<uint8_t>(out.lt, FullTrigger(uint8_t(std::lround(v * 255)))); break;
+      case kRT: out.rt = std::max<uint8_t>(out.rt, FullTrigger(uint8_t(std::lround(v * 255)))); break;
       case kLSLeft: lx -= v; break;
       case kLSRight: lx += v; break;
       case kLSUp: ly += v; break;

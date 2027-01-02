@@ -8,6 +8,8 @@ A native Windows and Linux PC port of **OutRun Online Arcade**, SEGA's 2009 Xbox
 
 Play at up to 4K and **60 FPS**, on ultrawide screens, with an HD HUD, controller, keyboard, mouse or steering wheel, and LAN multiplayer.
 
+New in 0.9.6: add the **OutRun 2, Scud Race and Daytona courses** from your own copies of those games, and drive courses in reverse.
+
 ### [Download&nbsp;for&nbsp;Windows](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/releases/latest) &nbsp;·&nbsp; [Download&nbsp;for&nbsp;Linux](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/releases/latest)
 
 <em>Requires your own copy of OutRun Online Arcade (XBLA).<br>No original game files or assets are included.</em>
@@ -31,11 +33,23 @@ Free and open-source.
 - **Car Shadows:** sharper, smoother shadows for traffic and rival cars
 - **Reflections:** Original, High or Ultra reflections on your car
 - **Bloom:** turn the soft glow around bright lights on or off
-- **Textures (experimental):** sharper textures upscaled by AI on your own PC, or your own texture packs
+- **Sun Highlights:** sunlight shines on cars, wheels and chrome (off by default)
+- **Textures (experimental):** sharper textures upscaled by AI on your own PC, or your own texture packs, with a dump of all the game's textures to start from
 - **FPS (experimental):** 90 to 240 FPS, Unlimited or your screen's refresh rate
 - Texture filtering, AMD FSR or sharpening, V-Sync, and colour, contrast and black level settings
 
 Change these in **Help & Options** from the main menu. Most are in the pause menu too.
+
+### Extra courses and songs (optional)
+
+Add courses and songs from your own copies of two other games. None of their files are in the download, and the game is complete without them.
+
+| Your own copy | Adds to single player |
+|---|---|
+| **OutRun 2006: Coast 2 Coast**, PC or original Xbox version | 15 **OutRun 2** courses, 21 songs, and the **reverse** direction for those courses and the original 15 |
+| **OutRun 2** for the original Xbox | 4 **Scud Race** and 3 **Daytona USA 2** courses, and 2 more songs |
+
+Add both for everything, or just one for its part. The PlayStation 2 and PSP versions don't work, and songs from the Xbox disc image of Coast 2 Coast play on Windows only. See [Extra courses](docs/EXTRA-COURSES.md).
 
 ### Controls
 
@@ -47,7 +61,7 @@ Change these in **Help & Options** from the main menu. Most are in the pause men
 ### Everything else
 
 - **Five languages:** English, German, Spanish, French and Italian
-- **LAN multiplayer:** race on your local network, or online over a virtual LAN such as Radmin VPN, ZeroTier, Tailscale or Hamachi
+- **LAN multiplayer (Windows):** race on your local network, or online over a virtual LAN such as Radmin VPN, ZeroTier, Tailscale or Hamachi
 - **RecompLauncher:** install and start the game from RecompLauncher, with support for its achievements
 - **Built-in updates:** Help & Options → Check for Updates
 - **Portable:** game files, saves and settings stay in the game folder
@@ -56,15 +70,23 @@ Change these in **Help & Options** from the main menu. Most are in the pause men
 
 <table>
   <tr>
-    <td colspan="2"><img src="docs/screenshots/palm-beach.jpg" alt="Palm Beach" width="100%"></td>
+    <td colspan="2" align="center"><img src="docs/screenshots/palm-beach.jpg" alt="A race on Sunny Beach" width="100%"><br><sub>Sunny Beach</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/gameplay.jpg" alt="Floral Village at 1080p"></td>
-    <td width="50%"><img src="docs/screenshots/graphics-settings.jpg" alt="Help & Options, Graphics"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/outrun2-course.jpg" alt="A race on an added OutRun 2 course"><br><sub>Extra course: OutRun 2</sub></td>
+    <td width="50%" align="center"><img src="docs/screenshots/scud-race.jpg" alt="A race on an added Scud Race course"><br><sub>Extra course: Scud Race</sub></td>
   </tr>
   <tr>
-    <td width="50%"><img src="docs/screenshots/multiplayer.jpg" alt="Multiplayer menu"></td>
-    <td width="50%"><img src="docs/screenshots/lan-lobby.jpg" alt="LAN lobby"></td>
+    <td width="50%" align="center"><img src="docs/screenshots/gameplay.jpg" alt="A race through National Park"><br><sub>National Park</sub></td>
+    <td width="50%" align="center"><img src="docs/screenshots/course-menu.jpg" alt="Main menu with OutRun 2, Scud Race and Daytona"><br><sub>Main menu with the extra courses added</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="docs/screenshots/setup.png" alt="Setup by day"><br><sub>Setup by day</sub></td>
+    <td width="50%" align="center"><img src="docs/screenshots/setup-night.png" alt="Setup at night"><br><sub>Setup at night</sub></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center"><img src="docs/screenshots/graphics-settings.jpg" alt="Help &amp; Options, Graphics"><br><sub>Help &amp; Options → Graphics</sub></td>
+    <td width="50%" align="center"><img src="docs/screenshots/lan-lobby.jpg" alt="LAN lobby"><br><sub>LAN lobby</sub></td>
   </tr>
 </table>
 
@@ -77,11 +99,12 @@ Change these in **Help & Options** from the main menu. Most are in the pause men
 The game files are imported from your package once. Your package isn't changed and isn't needed afterwards.
 
 - **Steam Deck:** see [Steam Deck setup](docs/steam-deck.md).
+- **Extra courses:** on Windows, open setup and click **Coast 2 Coast** or **OutRun 2**. On Linux, choose **Help & Options → Extra Courses** in the game.
 - **Change setup later:** Help & Options → Setup in the game on Windows, or `OutRun Online Arcade.sh --setup` on Linux.
 
 ### Updating
 
-Open **Help & Options → Check for Updates** and choose **Update**. Your saves, settings, button mappings, texture packs and imported game files are kept. You can also download the new release and extract it over your old folder. See [what's new](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/releases).
+Open **Help & Options → Check for Updates** and choose **Update**. Your saves, settings, button mappings, texture packs, added courses and imported game files are kept. You can also download the new release and extract it over your old folder. See [what's new](https://github.com/CaiusCodes/Outrun-Online-Arcade-XBLA-PC-Recomp/releases).
 
 ### System Requirements
 
@@ -118,6 +141,7 @@ Controllers use the original console controls. To change the driving controls, o
 
 - **Black screen or graphics problems:** the game picks Direct3D 12 or Vulkan for you. To try the other one, see [Troubleshooting](docs/troubleshooting.md).
 - **Slow on an older PC:** lower **Render Scale** to 75% or 50% and turn Anti-Aliasing down.
+- **LAN multiplayer on Linux and Steam Deck** doesn't work yet: other games are found, but joining fails.
 - **Windows warnings:** SmartScreen may warn about the unsigned program, and Windows Firewall may ask about multiplayer.
 
 Most testing was on NVIDIA graphics and the Steam Deck. AMD and Intel graphics, the steering wheel and LAN play between PCs have had less.
@@ -146,7 +170,7 @@ See [Windows](docs/BUILDING.md), [Linux](docs/LINUX.md), [Linux on ARM64](docs/L
 - [SMAA](https://github.com/iryoku/smaa) and AMD FidelityFX FSR/CAS: anti-aliasing and image filters
 - [ncnn](https://github.com/Tencent/ncnn), [stb](https://github.com/nothings/stb) and [PBRify](https://github.com/Kim2091/PBRify_Remix) by Kim2091: AI texture upscaling and texture packs
 - [Recomp Achievements](https://github.com/elripalda/RecompAchievements) by Ripalda, and rcheevos: RecompLauncher achievements
-- [SDL3](https://www.libsdl.org/), [libmspack](https://github.com/kyz/libmspack), [Tracy](https://github.com/wolfpld/tracy), Microsoft's DirectX Shader Compiler and Extract-STFS / Velocity
+- [SDL3](https://www.libsdl.org/), [libmspack](https://github.com/kyz/libmspack), [FFmpeg](https://ffmpeg.org), [Tracy](https://github.com/wolfpld/tracy), Microsoft's DirectX Shader Compiler and Extract-STFS / Velocity
 
 The project's own code is released under [The Unlicense](LICENSE). Third-party parts keep their own licences: see [packaging/licenses](packaging/licenses).
 
